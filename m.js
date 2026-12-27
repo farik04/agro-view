@@ -167,7 +167,7 @@ function drawHistory(el, d, { from = "0000", to = "9999", pid = 0, q = "" } = {}
     foot.innerHTML = buf.length || years.length ? '<button class="btn ghost full">Показать более старые</button>' : box.children.length ? "" : q ? "Ничего не нашлось" : `${{ sale: "Продаж", buy: "Закупок", all: "Продаж и закупок" }[AN.kind]} за это время нет`;
     const btn = foot.querySelector("button"); if (btn) btn.onclick = more;
   }
-  more();
+  return more();
 }
 const rangeInputs = (from, to) => `<div class="range"><label>С<input type="date" name="from" value="${from}"></label><label>По<input type="date" name="to" value="${to}"></label></div>`;
 const onRange = (el, f) => el.querySelectorAll(".range input").forEach((i) => (i.onchange = () => { let [a, b] = [...el.querySelectorAll(".range input")].map((x) => x.value); if (!a || !b || a < "1990") return; if (a > b) [a, b] = [b, a]; f(a, b); }));
@@ -207,7 +207,7 @@ const PAGES = {
         <h2>История товара</h2>${seg("kind", KINDS, AN.kind)}<div></div>`;
       const box = el.lastElementChild, draw = () => drawHistory(box, d, { pid: p.id });
       onSeg(el, "kind", (v) => { AN.kind = v; saveAN(); el.querySelectorAll("[data-seg] button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v)); draw(); });
-      draw();
+      return draw();
     };
   }],
 
@@ -277,7 +277,7 @@ const PAGES = {
       q.oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 300); };
       onRange(el, (a, b) => { location.hash = `history/${a}/${b}`; });
       onSeg(el, "kind", (v) => { AN.kind = v; saveAN(); el.querySelectorAll("[data-seg] button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v)); draw(); });
-      draw();
+      return draw();
     };
   }],
 
@@ -355,8 +355,9 @@ const PAGES = {
       delete f.dataset.busy; b.disabled = false; SENT();
     };
     const mine = (SENT = async () => { if (!box.isConnected) return; const a = await sentList(); if (box.isConnected) box.innerHTML = list(a.map((d) => it({ l: dot(d.c), t: esc(d.title), s: [d.text, [d.who, when(d.at)].filter(Boolean).map(esc).join(" · ")].filter(Boolean).join("<br>") })), "Пока ничего"); });
-    mine();
+    const first = mine();
     const timer = setInterval(() => { if (!box.isConnected) return clearInterval(timer); if (!document.hidden) CLOUD ? sync() : mine(); }, 60000);
+    return first;
   }],
 
   more: ["Ещё", "more", async () => (el) => {
@@ -416,21 +417,36 @@ function frame(name) {
   const [title, tab] = PAGES[name], firm = ME.firms.find((f) => f.id === FIRM), root_ = TABS.some(([k]) => k === name);
   root.style.setProperty("--firm", color(firm?.color || "#c8102e")); root.style.setProperty("--acc", tab === "crm" ? "var(--crm)" : "var(--firm)");
   const other = CUR === "USD" ? "TJS" : "USD";
-  top_.innerHTML = `<div class="bar1">${root_ ? mark() : `<button class="back" aria-label="Назад">${icon("back")}</button>`}<h1></h1>${name === "more" ? "" : `<a class="cur gear" href="#more" aria-label="Ещё: тема и выход">${icon("more")}</a>`}<button class="cur" aria-label="Показать суммы в другой валюте: ${sym(other)}">${sym(CUR)}</button></div>
-    ${tab !== "crm" && tab !== "send" && ME.firms.length > 1 ? `<div class="firms">${ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("")}</div>` : ""}`;
+  top_.innerHTML = `<div class="bar1">${root_ ? mark() : `<button class="back" aria-label="Назад">${icon("back")}</button>`}<h1></h1>${name === "more" ? "" : `<a class="cur gear" href="#more" aria-label="Ещё: тема и выход">${icon("more")}</a>`}<button class="cur" aria-label="Показать суммы в другой валюте: ${sym(other)}">${sym(CUR)}</button></div>`;
   setTitle(title);
   const b = top_.querySelector(".back"); if (b) b.onclick = () => (history.length > 1 ? history.back() : (location.hash = TABS.some(([k]) => k === tab) ? tab : "stock"));
   top_.querySelector("button.cur").onclick = () => { CUR = other; LS.set("cur", CUR); go(true); };
-  top_.querySelectorAll("[data-f]").forEach((x) => (x.onclick = () => { FIRM = +x.dataset.f; LS.set("firm", FIRM); MONEY = null; AN.pick = null; if (name === "product") location.hash = "stock"; else go(); })); // у другой фирмы свои товары
   if (!tabs.children.length) tabs.innerHTML = TABS.map(([k, n]) => `<a href="#${k}">${icon(k)}${n}</a>`).join("");
   TABS.forEach(([k], i) => (k === tab ? tabs.children[i].setAttribute("aria-current", "page") : tabs.children[i].removeAttribute("aria-current")));
   top_.hidden = tabs.hidden = false;
 }
 
-// Прежняя страница остаётся на экране, пока новая не готова: шапка, вкладка и содержимое меняются одним кадром, без мигания.
+// Кнопки фирм стоят на самой странице, а не в шапке: так шапка везде одной высоты и ничего не прыгает.
+function firmBar(name) {
+  const tab = PAGES[name][1];
+  if (tab === "crm" || tab === "send" || name === "more" || !ME || ME.firms.length < 2) return [];
+  const el = document.createElement("div"); el.className = "firms";
+  el.innerHTML = ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("");
+  el.querySelectorAll("button").forEach((x) => (x.onclick = () => { FIRM = +x.dataset.f; LS.set("firm", FIRM); MONEY = null; AN.pick = null; if (name === "product") location.hash = "stock"; else go(); })); // у другой фирмы свои товары
+  return [el];
+}
+
+// Старая страница плавно переходит в новую; где браузер так не умеет, новая просто встаёт на место целиком.
+async function swap(fill) {
+  if (!document.startViewTransition || document.hidden) return fill();
+  const t = document.startViewTransition(fill); t.ready.catch(() => {}); t.finished.catch(() => {});
+  return t.updateCallbackDone;
+}
+
+// Прежняя страница остаётся на экране, пока новая не готова: шапка, вкладка и содержимое меняются вместе, без мигания.
 async function go(keep) {
   const my = ++seq, [n, ...args] = location.hash.slice(1).split("/"), name = addHome ? "more" : Object.hasOwn(PAGES, n) ? n : "stock", y = scrollY;
-  const slow = setTimeout(() => { if (my !== seq) return; if (ME) frame(name); if (keep !== true) { view.innerHTML = '<div class="empty">Загружаю…</div>'; scrollTo(0, 0); } }, 250);
+  const slow = setTimeout(() => { if (my !== seq || keep === true) return; if (ME) frame(name); const w = document.createElement("div"); w.className = "empty"; w.textContent = "Загружаю…"; view.replaceChildren(...firmBar(name), w); scrollTo(0, 0); }, 250);
   try {
     if (!ME) {
       ME = await api("me");
@@ -440,11 +456,16 @@ async function go(keep) {
     if (my !== seq) return;
     const res = await PAGES[name][2](...args.map(decodeURIComponent));
     if (my !== seq) return;
-    clearTimeout(slow); frame(name);
-    const el = document.createElement("div");
-    view.replaceChildren(el); // сначала на страницу: графику нужна его ширина
-    if (typeof res === "function") res(el); else el.innerHTML = res;
-    scrollTo(0, keep === true ? y : 0);
+    clearTimeout(slow);
+    await swap(async () => {
+      if (my !== seq) return;
+      frame(name);
+      const el = document.createElement("div"); let rest;
+      view.replaceChildren(...firmBar(name), el); // сначала на страницу: графику нужна его ширина
+      if (typeof res === "function") rest = res(el); else el.innerHTML = res;
+      scrollTo(0, keep === true ? y : 0);
+      if (rest) await Promise.race([rest, new Promise((r) => setTimeout(r, 200))]); // список догружается: показываем вместе с ним
+    });
     loadedAt = Date.now();
   } catch (e) {
     if (my !== seq) return;
@@ -453,6 +474,7 @@ async function go(keep) {
     if (ME) frame(name);
     view.innerHTML = `<div class="note">${esc(e.message)}</div><button class="btn">Повторить</button>`;
     view.querySelector("button").onclick = () => go();
+    view.prepend(...firmBar(name));
   }
 }
 
