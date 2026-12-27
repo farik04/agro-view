@@ -1,5 +1,5 @@
 // Страница открывается и без интернета. Данные сюда не попадают: они лежат зашифрованными отдельно (cloud.js).
-const C = "page-v4", F = ["./", "index.html", "m.css", "cloud.css", "cloud.js", "m.js", "icon.png"];
+const C = "page-v5", F = ["./", "index.html", "m.css", "cloud.css", "cloud.js", "m.js", "icon.png"];
 addEventListener("install", (e) => { skipWaiting(); e.waitUntil(caches.open(C).then((c) => c.addAll(F))); });
 addEventListener("activate", (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x.startsWith("page-") && x !== C).map((x) => caches.delete(x)))).then(() => clients.claim())));
 addEventListener("fetch", (e) => {

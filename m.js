@@ -1,4 +1,4 @@
-// Просмотр CRM и АгроУчёта с телефона. Только чтение: сервер на этом порту ничего менять не умеет.
+// Просмотр АгроУчёта с телефона: склад, графики с прибылью, история продаж и закупок. Только чтение.
 "use strict";
 const root = document.documentElement, $ = (q) => document.querySelector(q), view = $("#view"), top_ = $("#top"), tabs = $("#tabs");
 const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -12,13 +12,11 @@ const nf = (v, d = 2) => num(v).toLocaleString("ru-RU", { maximumFractionDigits:
 const P2 = (n) => String(n).padStart(2, "0");
 const day = (s) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(s || ""); return m ? `${m[3]}.${m[2]}.${m[1]}` : esc(s || ""); };
 const when = (s) => { const d = new Date(s); return isNaN(d) || d.getFullYear() < 2000 ? "" : `${P2(d.getDate())}.${P2(d.getMonth() + 1)}.${d.getFullYear()} ${P2(d.getHours())}:${P2(d.getMinutes())}`; };
-const size = (n) => (n > 1048576 ? nf(n / 1048576, 1) + " МБ" : Math.max(1, Math.round(n / 1024)) + " КБ");
 const plural = (n, a, b, c) => `${nf(n)} ${n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? b : c}`;
 
 const I = {
-  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', leads: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
-  stock: '<path d="M3 8l9-5 9 5v9l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v9"/>', docs: '<path d="M3 6h6l2 3h10v10H3z"/>',
-  more: '<path d="M4 7h16M4 12h16M4 17h16"/>', back: '<path d="M15 5l-7 7 7 7"/>', dl: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  stock: '<path d="M3 8l9-5 9 5v9l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v9"/>', charts: '<path d="M5 20v-7M12 20V5M19 20v-10M3 20h18"/>',
+  history: '<path d="M4 12a8 8 0 108-8 8 8 0 00-6.5 3.3M4 4v4h4"/><path d="M12 8v4.5l3 2"/>', more: '<path d="M4 7h16M4 12h16M4 17h16"/>', back: '<path d="M15 5l-7 7 7 7"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 
@@ -37,19 +35,40 @@ async function api(path) {
   return j;
 }
 const agro = (p) => { if (!FIRM) throw new Error(ME.agro_error || "В АгроУчёте нет фирм"); return api(`agro/${FIRM}/${p}`); };
-const file = (t, id, q = "") => `/api/agro/${FIRM}/file/${t}/${id}${q}`;
+const photo = (id) => `<img class="ph" loading="lazy" ${src(`/api/agro/${FIRM}/photo/${id}`)} alt="">`;
 
-// ---------- деньги: АгроУчёт считает в валюте фирмы, CRM — в своей базовой ----------
+// Итоги по дням и названия держим готовыми, историю подгружаем по годам.
+let D = null; const OPS = new Map();
+async function base() {
+  if (D && D.firm === FIRM) return D;
+  const firm = FIRM, [d, products] = await Promise.all([agro("days"), agro("products")]);
+  D = { firm, ...d, products, prod: new Map(products.map((p) => [p.id, p])), who: new Map(d.partners.map((p) => [p.id, p.name])), years: [...new Set(d.days.map((r) => r[0].slice(0, 4)))] };
+  MONEY = d.money; // валюта и курс у каждой фирмы свои
+  return D;
+}
+// день, товар, 0 продажа / 1 закупка, штук, цена, себестоимость (у закупки — цена завода), поставщик, покупатель, заметка
+const O = { day: 0, pid: 1, kind: 2, qty: 3, price: 4, cost: 5, sup: 6, buyer: 7, note: 8 };
+function ops(year) {
+  const k = FIRM + "/" + year;
+  if (!OPS.has(k)) { const p = agro("ops/" + year); OPS.set(k, p); p.catch(() => OPS.delete(k)); }
+  return OPS.get(k);
+}
+const forget = () => { ME = MONEY = D = null; OPS.clear(); };
+
+// ---------- деньги: АгроУчёт считает в валюте фирмы ----------
 const code = (c) => ({ "$": "USD", USD: "USD", "смн": "TJS", "сомони": "TJS", TJS: "TJS" })[c] || c;
 const sym = (c) => ({ USD: "$", TJS: "смн" })[c] || c;
-function money(v, from) {
+function conv(v) {
+  const f = code(MONEY?.currency || "$"), rate = num(MONEY?.rate2);
+  if (CUR && CUR !== f && rate > 0) { if (f === "USD" && CUR === "TJS") return [num(v) * rate, CUR]; if (f === "TJS" && CUR === "USD") return [num(v) / rate, CUR]; }
+  return [num(v), f];
+}
+function money(v) {
   if (v === null || v === undefined || v === "") return "—";
-  const f = code(from || MONEY?.currency || "$"), rate = num(MONEY?.rate2) || num(ME.currency.usd_rate);
-  let x = num(v), c = f;
-  if (CUR && CUR !== f && rate > 0) { if (f === "USD" && CUR === "TJS") { x *= rate; c = CUR; } else if (f === "TJS" && CUR === "USD") { x /= rate; c = CUR; } }
+  const [x, c] = conv(v);
   return `${nf(x, Math.abs(x) >= 1000 ? 0 : 2)} ${esc(sym(c))}`;
 }
-const asIs = (v, c) => (v === null || v === undefined || v === "" ? "" : `${nf(v)} ${esc(c || MONEY?.currency || "")}`); // суммы в документах — как написаны
+const short = (v) => { const a = Math.abs(v); return a >= 1e6 ? nf(v / 1e6, 1) + " млн" : a >= 1e4 ? nf(v / 1e3, 0) + " тыс" : a >= 1e3 ? nf(v / 1e3, 1) + " тыс" : nf(v, 0); };
 
 // ---------- кусочки страниц ----------
 const it = ({ href, l = "", t, s, r, rs }) => `<${href ? `a href="${href}"` : "div"} class="it">${l}<div class="m"><div class="t">${t}</div>${s ? `<div class="s">${s}</div>` : ""}</div>${r || rs ? `<div class="r">${r || ""}${rs ? `<div class="s">${rs}</div>` : ""}</div>` : ""}</${href ? "a" : "div"}>`;
@@ -57,16 +76,10 @@ const list = (a, empty = "Пока пусто") => `<div class="list">${a.length
 const stat = (n, v, href) => `<${href ? `a href="${href}"` : "div"} class="stat"><span>${n}</span><b>${v}</b></${href ? "a" : "div"}>`;
 const kv = (rows) => { const x = rows.filter(([, v]) => v !== "" && v !== null && v !== undefined); return x.length ? `<div class="list">${x.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`).join("")}</div>` : ""; };
 const dot = (c) => `<span class="dot" style="background:${c}"></span>`;
-const folder = (c) => `<svg class="fold" viewBox="0 0 34 28" aria-hidden="true"><path fill="${color(c)}" d="M3 3h10l3 4h15a3 3 0 013 3v13a3 3 0 01-3 3H3a3 3 0 01-3-3V6a3 3 0 013-3z"/></svg>`;
 const chips = (a, cur) => `<div class="chips">${a.map(([h, n, v]) => `<a href="${h}" aria-pressed="${v === cur}">${n}</a>`).join("")}</div>`;
 const hbars = (rows, val, label, fmt) => { const mx = Math.max(...rows.map((r) => Math.abs(val(r))), 1e-9); return rows.length ? `<div class="list">${rows.map((r) => `<div class="hb"><div><span>${label(r)}</span><b>${fmt(r)}</b></div><p><i style="width:${Math.max(1, Math.abs(val(r)) / mx * 100)}%${r.color ? `;background:${color(r.color)}` : ""}"></i></p></div>`).join("")}</div>` : list([]); };
-const IMG = /\.(jpe?g|png|webp|gif)$/i;
-function fileRow(f, t) {
-  const ext = (/\.([^.]{1,5})$/.exec(f.name) || [, "файл"])[1].toUpperCase(), img = IMG.test(f.name), u = file(t, f.id);
-  return `<div class="it">${img ? `<img class="ph" loading="lazy" ${src(file(t, f.id, "?thumb=1"))} alt="">` : `<span class="ext">${esc(ext)}</span>`}
-    <a class="m" href="${u}" ${img ? "data-img" : `target="_blank" rel="noopener"`}><div class="t">${esc(f.name)}</div><div class="s">${size(f.size)} · ${day(f.created)}</div></a>
-    <a class="dl" href="${u}?dl=1" download aria-label="Скачать ${esc(f.name)}">${icon("dl")}</a></div>`;
-}
+const seg = (id, a, cur) => `<div class="seg" data-seg="${id}">${a.map(([v, n]) => `<button data-v="${v}" aria-pressed="${v === cur}">${n}</button>`).join("")}</div>`;
+const onSeg = (el, id, f) => el.querySelectorAll(`[data-seg="${id}"] button`).forEach((b) => (b.onclick = () => f(b.dataset.v)));
 // Длинный список показываем частями, поиск — по уже загруженному.
 function finder(el, all, row, { hay, ph = "Поиск", empty, step = 60 } = {}) {
   let q = "", n = step;
@@ -81,202 +94,235 @@ function finder(el, all, row, { hay, ph = "Поиск", empty, step = 60 } = {})
   draw();
 }
 
-const LEAD = { new: ["Новая заявка", "yellow"], in_work: ["Обсуждают / думает", "yellow"], won: ["Продано", "green"], lost: ["Отказ / нет ответа", "red"] };
-const cvar = (c) => `var(--${c || "none"})`;
-const PLAT = { instagram: "Instagram", tiktok: "TikTok", site: "Сайт", facebook: "Facebook", youtube: "YouTube", telegram: "Telegram", other: "Другое" };
-const MOVE = { in: "Приём на склад", sale: "Продажа", writeoff: "Списание", return: "Возврат", adjust: "Пересчёт остатка", hist_sale: "Продажа (из файла)" };
+// ---------- даты ----------
 const MON = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
-const tel = (p) => "+" + String(p).replace(/\D/g, "");
-const leadRow = (l) => it({ href: "#client/" + l.contact_id, l: dot(cvar(LEAD[l.status]?.[1])), t: esc(l.contact_name || tel(l.contact_phone)), s: `${esc(l.product_name || "товар не уточнён")}${l.quantity ? " · " + esc(l.quantity) : ""}<br>${LEAD[l.status]?.[0] || esc(l.status)}${l.lost_reason ? ": " + esc(l.lost_reason) : ""}${l.seller_name ? " · " + esc(l.seller_name) : ""}`, rs: when(l.created_at).replace(" ", "<br>") });
-const moveRow = (own) => (m) => it({ href: own ? "" : "#product/" + m.product_id, t: own ? MOVE[m.type] || esc(m.type) : esc(m.product), s: [own ? "" : MOVE[m.type] || esc(m.type), day(m.date), m.buyer && "кому: " + esc(m.buyer), m.supplier && "чей: " + esc(m.supplier), esc(m.note)].filter(Boolean).join(" · "), r: `<b class="${m.qty < 0 ? "bad" : ""}">${m.qty > 0 ? "+" : ""}${nf(m.qty)} ${esc(m.unit)}</b>`, rs: /sale/.test(m.type) ? money(-m.qty * m.price_unit) : "" });
-const docRow = (d) => it({ href: "#doc/" + d.id, l: folder(d.color), t: esc(d.label), s: [esc(d.partner), esc(d.number ? d.title : ""), day(d.contract_date)].filter(Boolean).join(" · "), r: asIs(d.amount, d.currency), rs: d.files ? plural(d.files, "файл", "файла", "файлов") : "" });
+const MOF = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const iso = (d) => `${d.getFullYear()}-${P2(d.getMonth() + 1)}-${P2(d.getDate())}`;
+const dOf = (s) => new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10) || 1, 12);
+const dAdd = (s, n) => { const d = dOf(s); d.setDate(d.getDate() + n); return iso(d); };
+const dayFull = (s) => `${+s.slice(8, 10)} ${MOF[+s.slice(5, 7) - 1]} ${s.slice(0, 4)}`;
+const weekday = (s) => dOf(s).toLocaleDateString("ru-RU", { weekday: "long" });
+const today = () => iso(new Date());
 
-const cloudStamp = () => { const at = CLOUD.at(), old = Date.now() - new Date(at) > 3 * 3600e3; return `<div class="${old ? "note" : "stamp"}">Данные на ${when(at)}${old ? ". С тех пор компьютер в офисе ничего не присылал" : ""}</div>`; };
+// Отрезок на экране и чем его делить — как в АгроУчёте: до 2 месяцев — дни, до 3 лет — месяцы, дальше — годы.
+const AN = { kind: "sale", view: "months", metric: "prof", year: today().slice(0, 4), month: today().slice(0, 7), from: dAdd(today(), -29), to: today(), pick: null };
+try { const x = JSON.parse(LS.get("an") || "{}"); for (const k of ["kind", "view", "metric"]) if (x[k]) AN[k] = x[k]; } catch {}
+const saveAN = () => LS.set("an", JSON.stringify({ kind: AN.kind, view: AN.view, metric: AN.metric }));
+function period(d) {
+  if (AN.view === "years") { const y = d.years, t = today().slice(0, 4); return { from: (y[0] || t) + "-01-01", to: (y.at(-1) > t ? y.at(-1) : t) + "-12-31", group: "year", title: "За всё время" }; }
+  if (AN.view === "months") return { from: AN.year + "-01-01", to: AN.year + "-12-31", group: "month", title: `За ${AN.year} год` };
+  if (AN.view === "days") { const y = +AN.month.slice(0, 4), m = +AN.month.slice(5, 7); return { from: AN.month + "-01", to: iso(new Date(y, m, 0, 12)), group: "day", title: `${MON[m - 1]} ${y}` }; }
+  const n = Math.round((dOf(AN.to) - dOf(AN.from)) / 864e5) + 1;
+  return { from: AN.from, to: AN.to, group: n <= 62 ? "day" : n <= 1100 ? "month" : "year", title: AN.from === AN.to ? dayFull(AN.from) : `${day(AN.from)} – ${day(AN.to)}` };
+}
+function columns(d, p) {
+  const out = [], at = new Map(), n = { day: 10, month: 7, year: 4 }[p.group], add = (k, from, to, label, full) => { const c = { from: from < p.from ? p.from : from, to: to > p.to ? p.to : to, label, full, v: [0, 0, 0, 0, 0, 0, 0, 0] }; at.set(k, c); out.push(c); };
+  if (p.group === "day") for (let k = p.from; k <= p.to; k = dAdd(k, 1)) add(k, k, k, String(+k.slice(8)), `${dayFull(k)}, ${weekday(k)}`);
+  else for (let y = +p.from.slice(0, 4); y <= +p.to.slice(0, 4); y++) {
+    if (p.group === "year") add(String(y), y + "-01-01", y + "-12-31", String(y), y + " год");
+    else for (let m = 1; m <= 12; m++) { const k = `${y}-${P2(m)}`; if (k >= p.from.slice(0, 7) && k <= p.to.slice(0, 7)) add(k, k + "-01", k + "-31", MON[m - 1].slice(0, 3), `${MON[m - 1]} ${y}`); }
+  }
+  for (const r of d.days) if (r[0] >= p.from && r[0] <= p.to) { const c = at.get(r[0].slice(0, n)); if (c) for (let i = 0; i < 8; i++) c.v[i] += r[i + 1]; }
+  return out;
+}
+// Все операции отрезка: годы подгружаются по мере надобности.
+async function opsIn(d, from, to) {
+  const ys = d.years.filter((y) => y >= from.slice(0, 4) && y <= to.slice(0, 4)).reverse();
+  return (await Promise.all(ys.map(ops))).flat().filter((r) => r[0] >= from && r[0] <= to);
+}
+const KINDS = [["all", "Всё"], ["sale", "Продажи"], ["buy", "Закупки"]];
+const isKind = (r) => AN.kind === "all" || (AN.kind === "buy") === !!r[O.kind];
+const pname = (d, id) => { const p = d.prod.get(id); return p ? p.name + (p.size && !p.name.includes(p.size) ? " · " + p.size : "") : "Товар удалён"; };
+const unit = (d, id) => d.prod.get(id)?.unit || "шт";
 
-// ---------- страницы: [название, чья (crm | agro), вкладка, что рисует] ----------
+function opRow(d, r) {
+  const buy = r[O.kind], sum = r[O.qty] * r[O.price], pr = r[O.qty] * (r[O.price] - r[O.cost]), who = d.who.get(buy ? r[O.sup] : r[O.buyer]);
+  return it({ href: d.prod.has(r[O.pid]) ? "#product/" + r[O.pid] : "", l: dot(buy ? "var(--buy)" : "var(--sale)"), t: esc(pname(d, r[O.pid])),
+    s: [`${buy ? "закупка" : "продажа"}: ${nf(r[O.qty])} ${esc(unit(d, r[O.pid]))} по ${money(r[O.price])}`, who && (buy ? "у кого: " : "кому: ") + esc(who), esc(r[O.note])].filter(Boolean).join("<br>"),
+    r: `<b class="${buy ? "buy" : ""}">${buy ? "−" : ""}${money(sum)}</b>`, rs: buy ? "" : `<span class="${pr < 0 ? "bad" : ""}">${pr < 0 ? "убыток" : "прибыль"} ${money(Math.abs(pr))}</span>` });
+}
+// История: дни сверху вниз от новых к старым, у каждого дня итог.
+function drawHistory(el, d, { from = "0000", to = "9999", pid = 0, q = "" } = {}) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean), years = d.years.filter((y) => y >= from.slice(0, 4) && y <= to.slice(0, 4)).reverse();
+  const hit = (r) => isKind(r) && (!pid || r[O.pid] === pid) && r[0] >= from && r[0] <= to && (!words.length || (() => { const h = [pname(d, r[O.pid]), d.who.get(r[O.sup]), d.who.get(r[O.buyer]), r[O.note], day(r[0])].join(" ").toLowerCase(); return words.every((w) => h.includes(w)); })());
+  let buf = [], month = ""; const my = (el._run = {});
+  el.innerHTML = '<div></div><div class="empty">Загружаю…</div>';
+  const [box, foot] = el.children;
+  async function more() {
+    foot.className = "empty"; foot.textContent = "Загружаю…";
+    try { while (buf.length < 60 && years.length) { const y = years[0], a = await ops(y); if (el._run !== my) return; years.shift(); buf = buf.concat(a.filter(hit)); } }
+    catch (e) { if (el._run !== my) return; if (e instanceof Auth) { forget(); return login(); } foot.className = ""; foot.innerHTML = `<div class="note">${esc(e.message)}</div><button class="btn ghost full">Повторить</button>`; foot.querySelector("button").onclick = more; return; }
+    let n = Math.min(buf.length, 60); while (n < buf.length && buf[n][0] === buf[n - 1][0]) n++; // день не разрываем
+    const now = buf.slice(0, n), html = []; buf = buf.slice(n);
+    for (let i = 0; i < now.length;) {
+      const k = now[i][0], a = []; while (i < now.length && now[i][0] === k) a.push(now[i++]);
+      if (k.slice(0, 7) !== month) { month = k.slice(0, 7); html.push(`<h2 class="mon">${MON[+month.slice(5) - 1]} ${month.slice(0, 4)}</h2>`); }
+      const sum = (buy) => a.filter((r) => !!r[O.kind] === buy).reduce((s, r) => s + r[O.qty] * r[O.price], 0), s = sum(false), b = sum(true);
+      html.push(`<div class="day"><span>${+k.slice(8)} ${MOF[+k.slice(5, 7) - 1]}, ${weekday(k)}</span><span>${a.some((r) => !r[O.kind]) ? `<b>${money(s)}</b>` : ""}${a.some((r) => r[O.kind]) ? ` <b class="buy">−${money(b)}</b>` : ""}</span></div>${list(a.map((r) => opRow(d, r)))}`);
+    }
+    box.insertAdjacentHTML("beforeend", html.join(""));
+    foot.className = box.children.length ? "" : "empty";
+    foot.innerHTML = buf.length || years.length ? '<button class="btn ghost full">Показать более старые</button>' : box.children.length ? "" : q ? "Ничего не нашлось" : `${{ sale: "Продаж", buy: "Закупок", all: "Продаж и закупок" }[AN.kind]} за это время нет`;
+    const btn = foot.querySelector("button"); if (btn) btn.onclick = more;
+  }
+  more();
+}
+const rangeInputs = (from, to) => `<div class="range"><label>С<input type="date" name="from" value="${from}"></label><label>По<input type="date" name="to" value="${to}"></label></div>`;
+const onRange = (el, f) => el.querySelectorAll(".range input").forEach((i) => (i.onchange = () => { let [a, b] = [...el.querySelectorAll(".range input")].map((x) => x.value); if (!a || !b || a < "1990") return; if (a > b) [a, b] = [b, a]; f(a, b); }));
+
+// ---------- страницы: [название, вкладка, что рисует] ----------
 const PAGES = {
-  home: ["Обзор", "crm", "home", async () => {
-    const [o, leads, d] = await Promise.all([api("crm/overview"), api("crm/leads?limit=5"), FIRM ? agro("dashboard").catch((e) => { if (e instanceof Auth) throw e; return { error: e.message }; }) : { error: ME.agro_error }]);
-    const tip = addHome ? `<div class="note">Теперь откройте меню браузера: на iPhone «Поделиться» → «На экран „Домой“», на Android ⋮ → «Добавить на главный экран». В новом значке войдите ещё раз.</div>` : ""; addHome = false;
-    return `${tip}${CLOUD ? cloudStamp() : ""}<h2>CRM <small>за 7 дней</small></h2><div class="stats">${stat("Открытые заявки", nf(o.open_leads), "#leads")}${stat("Новые клиенты", nf(o.new_contacts_7d), "#clients")}${stat("Переходы из соцсетей", nf(o.clicks_7d), "#social")}${stat("Продано за 30 дней", nf(o.won_leads_30d), "#leads/won")}</div>
-      <h2>АгроУчёт <small>${esc(ME.firms.find((f) => f.id === FIRM)?.name || "")}</small></h2>
-      ${d.error ? `<div class="note">${esc(d.error)}</div>` : `<div class="stats">${stat("Продажи за месяц", money(d.revenue), "#sales")}${stat("Прибыль за месяц", money(d.profit), "#sales")}${stat("Товар на складе", money(d.stock_cost), "#stock")}${stat("Товаров в наличии", `${nf(d.in_stock)} из ${nf(d.products)}`, "#stock")}</div>
-        ${d.low.length ? `<h2>Заканчивается</h2>${list(d.low.slice(0, 10).map((p) => it({ href: "#product/" + p.id, t: esc(p.name), s: `минимум ${nf(p.min_qty)} ${esc(p.unit)}`, r: `<b class="bad">${nf(p.stock)} ${esc(p.unit)}</b>` })))}` : ""}`}
-      <h2>Последние заявки <a href="#leads">Все</a></h2>${list(leads.map(leadRow), "Заявок пока нет")}`;
-  }],
-  leads: ["Заявки", "crm", "leads", async (st = "") => {
-    const a = await api(`crm/leads?limit=500&status=${encodeURIComponent(st)}`);
-    return (el) => { el.innerHTML = chips([["#leads", "Все", ""], ["#leads/new", "Новые", "new"], ["#leads/in_work", "Думают", "in_work"], ["#leads/won", "Продано", "won"], ["#leads/lost", "Отказ", "lost"]], st) + "<div></div>"; finder(el.lastElementChild, a, leadRow, { hay: (l) => [l.contact_name, l.contact_phone, l.product_name, l.seller_name, l.note].join(" "), ph: "Клиент, телефон, товар", empty: "Таких заявок нет" }); };
-  }],
-  clients: ["Клиенты и чаты", "crm", "more", async () => {
-    const a = await api("crm/contacts?limit=1000");
-    return (el) => finder(el, a, (c) => it({ href: "#client/" + c.id, l: dot(cvar(c.color)), t: esc(c.name || tel(c.phone)), s: esc((c.last_message || "").slice(0, 90)), rs: when(c.last_seen).replace(" ", "<br>") }), { hay: (c) => [c.name, c.phone, c.note, c.last_message].join(" "), ph: "Имя, телефон, сообщение", empty: "Клиентов пока нет" });
-  }],
-  client: ["Клиент", "crm", "leads", async (id) => {
-    const { contact: c, messages, leads, wa_link } = await api("crm/contacts/" + +id);
-    return `<div class="head"><div class="t">${esc(c.name || "Без имени")}</div><div class="muted">${tel(c.phone)}${c.source_name ? " · " + esc(c.source_name) : ""}</div></div>
-      <div class="acts"><a class="btn" href="tel:${tel(c.phone)}">Позвонить</a>${/^https:/.test(wa_link) ? `<a class="btn ghost" href="${esc(wa_link)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div>
-      ${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}
-      ${leads.length ? `<h2>Заявки</h2>${list(leads.map((l) => it({ l: dot(cvar(LEAD[l.status]?.[1])), t: esc(l.product_name || "Товар не уточнён"), s: [LEAD[l.status]?.[0], esc(l.lost_reason), esc(l.quantity), l.seller_name && "продавец: " + esc(l.seller_name), esc(l.note)].filter(Boolean).join(" · "), r: l.amount ? money(l.amount, ME.currency.base) : "", rs: when(l.created_at).slice(0, 10) })))}` : ""}
-      <h2>Переписка</h2>${messages.length ? messages.map((m) => `<div class="msg ${m.direction === "out" ? "out" : ""}">${esc(m.body)}<time>${m.direction === "out" ? (m.author === "ai" ? "ИИ · " : "Мы · ") : ""}${when(m.created_at)}</time></div>`).join("") : list([], "Сообщений нет")}`;
-  }],
-  demand: ["Спрос", "crm", "more", async (d = "30") => {
-    const [a, lost] = await Promise.all([api("crm/demand?days=" + +d), api("crm/lost?days=" + +d)]);
-    const asks = (r) => plural(r.requests, "раз", "раза", "раз");
-    return `${chips([["#demand/7", "7 дней", "7"], ["#demand/30", "30 дней", "30"], ["#demand/90", "90 дней", "90"]], d)}
-      <h2>Чаще всего спрашивают</h2>${hbars(a.top, (r) => r.requests, (r) => `${esc(r.name)}${r.in_stock ? "" : ' <span class="bad small">нет на складе</span>'}`, asks)}
-      <h2>Спрашивают, а в каталоге нет</h2>${hbars(a.unmet, (r) => r.requests, (r) => esc(r.name), asks)}
-      <h2>Почему не купили</h2>${hbars(lost, (r) => r.count, (r) => esc(r.reason), (r) => nf(r.count))}`;
-  }],
-  social: ["Соцсети", "crm", "more", async (d = "30") => {
-    const a = await api("crm/social?days=" + +d);
-    return `${chips([["#social/7", "7 дней", "7"], ["#social/30", "30 дней", "30"], ["#social/90", "90 дней", "90"]], d)}
-      ${a.accounts.length ? a.accounts.map((x) => `<h2>${esc(x.name)} <small>${PLAT[x.platform] || esc(x.platform)}</small></h2><div class="stats">${stat("Переходы", nf(x.clicks))}${stat("Написали", nf(x.contacts))}${stat("Заявки", nf(x.leads))}${stat("Продано", nf(x.won))}</div>`).join("") : list([], "Ссылки на соцсети ещё не добавлены в CRM")}
-      <h2>Написали напрямую</h2><div class="stats">${stat("Клиенты", nf(a.no_source.contacts))}${stat("Заявки", nf(a.no_source.leads))}</div>`;
-  }],
-  sellers: ["Продавцы", "crm", "more", async () => list((await api("crm/sellers")).map((s) => it({ l: dot(cvar(s.active ? "green" : "")), t: esc(s.name), s: `<a href="tel:${tel(s.phone)}">${tel(s.phone)}</a>`, r: nf(s.open_leads), rs: "открытых заявок" })), "Продавцы ещё не добавлены")],
-
-  stock: ["Склад", "agro", "stock", async (cat = "") => {
-    const all = await agro("products"), cats = new Map(all.map((p) => [String(p.cid), p.cat]));
-    const a = cat === "in" ? all.filter((p) => p.stock > 0) : cat ? all.filter((p) => String(p.cid) === cat) : all;
-    return (el) => { el.innerHTML = chips([["#stock", "Все", ""], ["#stock/in", "В наличии", "in"], ...[...cats].map(([k, n]) => ["#stock/" + k, esc(n), k])], cat) + "<div></div>";
-      finder(el.lastElementChild, a, (p) => it({ href: "#product/" + p.id, l: p.photo ? `<img class="ph" loading="lazy" ${src(file("att", p.photo, "?thumb=1"))} alt="">` : `<span class="ph">${dot(color(p.cat_color))}</span>`, t: esc(p.name), s: [p.brand, p.model, p.size, p.article].filter(Boolean).map(esc).join(" · ") || esc(p.cat), r: `<b class="${p.stock <= 0 ? "bad" : ""}">${nf(p.stock)} ${esc(p.unit)}</b>`, rs: money(p.price) }), { hay: (p) => [p.name, p.brand, p.model, p.size, p.article, p.cat, p.note].join(" "), ph: "Название, модель, размер", empty: "Товаров нет" }); };
-  }],
-  product: ["Товар", "agro", "stock", async (id) => {
-    const p = await agro("products/" + +id);
-    return `${p.photos.length ? `<div class="photos">${p.photos.map((f) => `<button data-img href="${file("att", f.id)}"><img ${src(file("att", f.id, "?thumb=1"))} alt="${esc(p.name)}"></button>`).join("")}</div>` : ""}
-      <div class="head"><div class="t">${esc(p.name)}</div><div class="muted">${esc(p.cat)}</div></div>
-      <div class="stats">${stat("На складе", `${nf(p.stock)} ${esc(p.unit)}`)}${stat("Цена продажи", money(p.price))}${stat("Обошёлся за 1", money(p.cost))}${stat("Прибыль с 1", p.price !== null && p.cost !== null ? money(p.price - p.cost) : "—")}</div>
-      <h2>Данные</h2>${kv([["Бренд", esc(p.brand)], ["Модель", esc(p.model)], ["Размер", esc(p.size)], ["Артикул", esc(p.article)], ["Вес", p.weight ? nf(p.weight) + " кг" : ""], ["Объём", p.volume ? nf(p.volume) + " м³" : ""], ["Минимальный остаток", p.min_qty ? `${nf(p.min_qty)} ${esc(p.unit)}` : ""], ["Заметка", esc(p.note)]]) || list([], "Подробности не заполнены")}
-      <h2>История склада</h2>${list(p.moves.map(moveRow(true)), "Движений ещё не было")}`;
-  }],
-  moves: ["История склада", "agro", "more", async () => {
-    const a = await agro("moves");
-    return (el) => finder(el, a, moveRow(false), { hay: (m) => [m.product, MOVE[m.type], m.buyer, m.supplier, m.note, day(m.date)].join(" "), ph: "Товар, покупатель, дата", empty: "Движений ещё не было" });
-  }],
-  sales: ["Продажи и прибыль", "agro", "more", async (y = "") => {
-    const a = await agro("sales?year=" + encodeURIComponent(y)), sum = (k) => a.months.reduce((s, m) => s + num(m[k]), 0);
+  stock: ["Склад", "stock", async (st = "") => {
+    const d = await base(), a = d.products, low = (p) => p.min_qty > 0 && p.stock < p.min_qty;
+    const F = { "": () => true, in: (p) => p.stock > 0, out: (p) => p.stock <= 0, low }, n = (k) => a.filter(F[k]).length, on = a.filter(F.in), sum = (k) => on.reduce((s, p) => s + p.stock * num(p[k]), 0);
+    if (!F[st]) st = "";
+    const cats = [...new Map(a.map((p) => [p.cid, p.cat]))];
     return (el) => {
-      let key = "revenue", pick = 0;
-      const draw = () => {
-        const by = new Map(a.months.map((m) => [m.month, m])), v = (m) => num(by.get(m)?.[key]), mx = Math.max(...MON.map((_, i) => Math.abs(v(i + 1))), 1e-9);
-        el.innerHTML = `${chips(a.years.map((x) => ["#sales/" + x, x, x]), a.year)}
-          <div class="stats">${stat("Продажи за год", money(sum("revenue")))}${stat("Прибыль за год", money(sum("profit")))}</div>
-          <h2>По месяцам</h2><div class="chips">${[["revenue", "Продажи"], ["profit", "Прибыль"]].map(([k, n]) => `<button data-k="${k}" aria-pressed="${k === key}">${n}</button>`).join("")}</div>
-          <div class="chart"><output>${pick ? `${MON[pick - 1]}: <b>${money(v(pick))}</b>` : '<span class="muted small">Нажмите на месяц, чтобы увидеть сумму</span>'}</output><div class="cols">${MON.map((n, i) => `<button data-m="${i + 1}" aria-pressed="${!pick || pick === i + 1}" aria-label="${n}: ${money(v(i + 1))}"><i class="${v(i + 1) < 0 ? "neg" : ""}" style="height:${v(i + 1) ? Math.max(3, Math.abs(v(i + 1)) / mx * 120) : 1}px"></i><span>${n.slice(0, 3)}</span></button>`).join("")}</div></div>
-          ${[["categories", "По категориям"], ["products", "По товарам"], ["suppliers", "По поставщикам"], ["buyers", "По покупателям"]].map(([k, n]) => `<h2>${n}</h2>${hbars([...a[k]].sort((x, z) => num(z[key]) - num(x[key])).slice(0, 15), (r) => num(r[key]), (r) => esc(r.name), (r) => money(num(r[key])))}`).join("")}`;
-        el.querySelectorAll("[data-k]").forEach((b) => (b.onclick = () => { key = b.dataset.k; draw(); }));
-        el.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => { pick = pick === +b.dataset.m ? 0 : +b.dataset.m; draw(); }));
-      };
+      el.innerHTML = `${CLOUD ? cloudStamp() : ""}<div class="stats">${stat("Есть на складе", `${nf(on.length)} из ${nf(a.length)}`)}${stat("Товар обошёлся", money(sum("cost")))}${stat("Продадим на", money(sum("price")))}${stat("Будет прибыль", money(sum("price") - sum("cost")))}</div>
+        <div style="height:14px"></div>${chips([["#stock", `Все ${a.length}`, ""], ["#stock/in", `Есть ${n("in")}`, "in"], ["#stock/out", `Нет ${n("out")}`, "out"], ...(n("low") ? [["#stock/low", `Заканчивается ${n("low")}`, "low"]] : [])], st)}
+        ${cats.length > 1 ? `<select class="find" aria-label="Категория"><option value="">Все категории</option>${cats.map(([id, c]) => `<option value="${id}">${esc(c)}</option>`).join("")}</select>` : ""}<div></div>`;
+      const box = el.lastElementChild, sel = el.querySelector("select"), draw = () => finder(box, a.filter((p) => F[st](p) && (!sel?.value || String(p.cid) === sel.value)),
+        (p) => it({ href: "#product/" + p.id, l: p.photo ? photo(p.photo) : `<span class="ph">${dot(color(p.cat_color))}</span>`, t: esc(p.name), s: [p.brand, p.model, p.size, p.article].filter(Boolean).map(esc).join(" · ") || esc(p.cat), r: `<b class="${p.stock <= 0 || low(p) ? "bad" : ""}">${p.stock > 0 ? `${nf(p.stock)} ${esc(p.unit)}` : p.stock < 0 ? `${nf(p.stock)} ${esc(p.unit)}` : "нет"}</b>`, rs: money(p.price) }),
+        { hay: (p) => [p.name, p.brand, p.model, p.size, p.article, p.cat, p.note].join(" "), ph: "Название, модель, размер", empty: "Таких товаров нет" });
+      if (sel) sel.onchange = draw;
       draw();
     };
   }],
-  purchases: ["Закупки", "agro", "more", async () => {
-    const a = await agro("purchases");
-    return (el) => finder(el, a, (p) => it({ href: "#purchase/" + p.id, l: dot(cvar(p.status === "received" ? "green" : "yellow")), t: esc(p.supplier || p.names || "Закупка № " + p.id), s: `${day(p.date)} · ${p.status === "received" ? "на складе" : "расчёт"}${p.supplier && p.names ? "<br>" + esc(p.names) : ""}`, r: money(p.cost), rs: nf(p.qty) + " шт" }), { hay: (p) => [p.supplier, p.names, p.note, day(p.date)].join(" "), ph: "Поставщик, товар, дата", empty: "Закупок ещё нет" });
-  }],
-  purchase: ["Закупка", "agro", "more", async (id) => {
-    const p = await agro("purchases/" + +id), how = (c) => ({ p: `${nf(c.value)} % от цены завода`, a: `${nf(c.value)} % от цены с расходами выше`, u: `${money(c.value)} за 1 шт`, s: `${money(c.value)} на партию` })[c.mode] || nf(c.value);
-    return `<div class="head"><div class="t">${esc(p.supplier || "Закупка № " + p.id)}</div><div class="muted">${day(p.date)} · ${p.status === "received" ? "принято на склад" : "расчёт, ещё не на складе"}</div></div>
-      <div class="stats">${stat("Цена завода", money(p.factory))}${stat("Обошлось всего", money(p.cost))}${stat("Продадим на", money(p.sale))}${stat("Прибыль", money(p.sale - p.cost))}</div>
-      <h2>Товары</h2>${list(p.items.map((x) => it({ href: x.product_id ? "#product/" + x.product_id : "", t: esc(x.name), s: `${nf(x.qty)} шт · завод ${money(x.factory_price)} · обошёлся ${money(x.cost_unit)}`, r: money(x.sale_unit), rs: "продажа за 1" })))}
-      <h2>Расходы</h2>${kv([["Машина", esc(p.transport)], ["Перевозка", p.trip_cost ? money(p.trip_cost * Math.max(p.trips || 1, 1)) : ""], ...(p.costs || []).filter((c) => num(c.value)).map((c) => [c.name, how(c)]), ["Заметка", esc(p.note)]]) || list([], "Расходы не указаны")}`;
-  }],
-  transports: ["Логистика", "agro", "more", async () => {
-    const a = await agro("transports");
-    return a.length ? a.map((t) => `<h2>${esc(t.name)}</h2>${kv([["Шофёр", esc(t.driver)], ["Телефон", t.phone ? `<a href="tel:${esc(t.phone.replace(/[^\d+]/g, ""))}">${esc(t.phone)}</a>` : ""], ["Цена рейса", t.trip_cost ? money(t.trip_cost) : ""], ["Берёт", [t.max_weight && nf(t.max_weight) + " кг", t.max_volume && nf(t.max_volume) + " м³"].filter(Boolean).join(", ")], ["Прицеп", [t.trailer_weight && nf(t.trailer_weight) + " кг", t.trailer_volume && nf(t.trailer_volume) + " м³"].filter(Boolean).join(", ")], ["Заметка", esc(t.note)]])}${t.files.length ? `<div style="height:10px"></div>${list(t.files.map((f) => fileRow(f, "att")))}` : ""}`).join("") : list([], "Машин ещё нет");
-  }],
-  docs: ["Документы", "agro", "docs", async (kind = "", id = "") => {
-    const q = kind === "s" ? "section=" + +id : kind === "p" ? "partner=" + +id + (location.hash.split("/")[3] ? "&section=" + +location.hash.split("/")[3] : "") : "";
-    const a = await agro("docs?" + q), who = kind === "p" && a.partners.find((p) => p.id === +id), sid = kind === "s" ? +id : +(location.hash.split("/")[3] || 0), sec = a.sections.find((s) => s.id === sid);
+  product: ["Товар", "stock", async (id) => {
+    const d = await base(), p = d.prod.get(+id);
+    if (!p) throw new Error("Такого товара больше нет");
     return (el) => {
-      if (who || sec) setTitle(sec ? sec.name : who.name);
-      const folders = sec ? "" : `<h2>Папки</h2>${list(a.sections.filter((s) => !who || s.docs).map((s) => it({ href: who ? `#docs/p/${who.id}/${s.id}` : "#docs/s/" + s.id, l: folder(s.color), t: esc(s.name), rs: s.docs ? `${plural(s.docs, "запись", "записи", "записей")}${s.files ? `<br>${plural(s.files, "файл", "файла", "файлов")}` : ""}` : "пусто" })), "Документов ещё нет")}`;
-      const KIND = { supplier: "поставщик", buyer: "покупатель", other: "другое" };
-      el.innerHTML = `${who ? kv([["Страна", esc(who.country)], ["Контакт", esc(who.contact)], ["Заметка", esc(who.note)]]) : ""}<div id="find"></div>${folders}
-        ${kind ? "" : `<h2>Фирмы-партнёры</h2>${list(a.partners.map((p) => it({ href: "#docs/p/" + p.id, t: esc(p.name), s: [KIND[p.kind], esc(p.country)].filter(Boolean).join(" · "), rs: plural(p.docs, "запись", "записи", "записей") })))}`}`;
-      const box = el.querySelector("#find"); let timer;
-      box.innerHTML = `<input class="find" type="search" placeholder="Номер, товар, фирма, имя файла" aria-label="Поиск по документам" enterkeyhint="search" ${who ? 'style="margin-top:12px"' : ""}><div></div>`;
-      const out = box.lastElementChild, show = (docs, t) => { out.innerHTML = `<h2>${t}</h2><div></div>`; finder(out.lastElementChild, docs, docRow, { empty: t === "Найдено" ? "Ничего не нашлось" : "Здесь пока пусто" }); };
-      const start = () => (sec || who ? show(a.docs, "Записи") : show(a.docs.slice(0, 5), "Последние"));
-      start();
-      box.firstElementChild.oninput = (e) => { clearTimeout(timer); const w = e.target.value.trim(); timer = setTimeout(async () => { if (!w) return start(); try { const r = await agro(`docs?${q}&q=${encodeURIComponent(w)}`); if (e.target.value.trim() === w) show(r.docs, "Найдено"); } catch (x) { out.innerHTML = `<div class="note">${esc(x.message)}</div>`; } }, 300); };
+      el.innerHTML = `<div class="head row">${p.photo ? photo(p.photo).replace('class="ph"', 'class="ph big-ph"') : ""}<div><div class="t">${esc(p.name)}</div><div class="muted">${esc(p.cat)}</div></div></div>
+        <div class="stats">${stat("На складе", `${nf(p.stock)} ${esc(p.unit)}`)}${stat("Цена продажи", money(p.price))}${stat("Обошёлся за 1", money(p.cost))}${stat("Прибыль с 1", p.price !== null && p.cost !== null ? money(p.price - p.cost) : "—")}</div>
+        <h2>Данные</h2>${kv([["Бренд", esc(p.brand)], ["Модель", esc(p.model)], ["Размер", esc(p.size)], ["Артикул", esc(p.article)], ["Вес", p.weight ? nf(p.weight) + " кг" : ""], ["Объём", p.volume ? nf(p.volume) + " м³" : ""], ["Минимальный остаток", p.min_qty ? `${nf(p.min_qty)} ${esc(p.unit)}` : ""], ["Заметка", esc(p.note)]]) || list([], "Подробности не заполнены")}
+        <h2>История товара</h2>${seg("kind", KINDS, AN.kind)}<div></div>`;
+      const box = el.lastElementChild, draw = () => drawHistory(box, d, { pid: p.id });
+      onSeg(el, "kind", (v) => { AN.kind = v; saveAN(); el.querySelectorAll("[data-seg] button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v)); draw(); });
+      draw();
     };
-  }],
-  doc: ["Документ", "agro", "docs", async (id) => {
-    const d = await agro("docs/" + +id), c = d.section?.config || {}, lab = c.labels || {}, F = d.data.fields || {}, dt = d.data.docs || {}, items = d.data.items || [];
-    const val = (f, v) => (!v ? "" : f.type === "date" ? day(v) : f.type === "num" ? nf(v) : f.type === "choice" ? esc((f.options || []).find((o) => o.key === v)?.name || v) : esc(v));
-    const T = { goods: [["name"], ["qty", "шт"], ["price", "за 1"]], costs: [["name"], ["number", "№"], ["amount", ""]], stores: [["name"], ["store", "склад"], ["qty", "шт"]], pricing: [["name"], ["cost", "обошёлся"], ["markup", "наценка, %"], ["price", "продажа"]], own: (c.cols || []).map((x) => [x.key, x.label]) }[c.table];
-    const M = new Set(["price", "amount", "cost"]), itemRow = (r) => it({ t: esc(r[T[0][0]] || "—"), s: T.slice(1).filter(([k]) => r[k]).map(([k, n]) => `${esc(n)} ${c.table !== "own" && M.has(k) ? asIs(r[k], d.currency) : esc(r[k])}`).join(" · "), r: c.table === "goods" && num(r.qty) * num(r.price) ? asIs(num(r.qty) * num(r.price), d.currency) : "" });
-    const subs = (c.subs || []).map((s) => ({ s, files: d.files.filter((f) => f.kind === s.key), f: (s.fields || []).map((f) => [f.label, val(f, (dt[s.key] || {})[f.key])]).filter(([, v]) => v) })).filter((x) => x.files.length || x.f.length);
-    const known = new Set((c.subs || []).map((s) => s.key)), own = d.files.filter((f) => !known.has(f.kind));
-    return `<div class="head"><div class="t">${esc(d.label)}</div>${d.partner ? `<a href="#docs/p/${d.partner_id}">${esc(d.partner)}</a>` : ""}</div>
-      ${kv([[lab.title || "Название", d.number ? esc(d.title) : ""], [lab.party || "Организация", d.supplier !== d.partner ? esc(d.supplier) : ""], ["Дата", day(d.contract_date)], [lab.amount || "Сумма", asIs(d.amount, d.currency)], ...(c.fields || []).map((f) => [f.label, val(f, F[f.key])]), ["Заметка", esc(d.note)]])}
-      <h2>Файлы</h2>${list(own.map((f) => fileRow(f, "doc")), subs.some((x) => x.files.length) ? "Файлы лежат в документах ниже" : "Файлов нет")}
-      ${subs.map((x) => `<h2>${esc(x.s.name)}</h2>${kv(x.f)}${x.files.length ? list(x.files.map((f) => fileRow(f, "doc"))) : ""}`).join("")}
-      ${T && T.length && items.length ? `<h2>${{ goods: "Товары", costs: "Расходы", stores: "По складам", pricing: "Цены", own: "Таблица" }[c.table]}</h2>${list(items.map(itemRow))}` : ""}
-      ${d.linked.length ? `<h2>Связанные документы</h2>${list(d.linked.map(docRow))}` : ""}
-      ${d.purchase_id ? `<a class="btn ghost full" href="#purchase/${d.purchase_id}">Открыть закупку</a>` : ""}`;
   }],
 
-  more: ["Ещё", "crm", "more", async () => {
-    const g = (t, a) => `<h2>${t}</h2>${list(a.map(([h, n]) => it({ href: "#" + h, t: n })))}`;
+  charts: ["Графики и прибыль", "charts", async () => {
+    const d = await base();
     return (el) => {
-      el.innerHTML = g("CRM", [["clients", "Клиенты и чаты"], ["demand", "Спрос"], ["social", "Соцсети"], ["sellers", "Продавцы"]]) + g("АгроУчёт", [["sales", "Продажи и прибыль"], ["purchases", "Закупки"], ["moves", "История склада"], ["transports", "Логистика"]])
-        + `<div class="acts" style="margin-top:22px"><button class="btn ghost" id="theme">${root.dataset.theme === "dark" ? "Светлая тема" : "Тёмная тема"}</button><button class="btn ghost" id="out">Выйти</button></div>${CLOUD ? `<button class="btn ghost full" id="homescr">Поставить на экран «Домой»</button>` : ""}<p class="muted small">Вы вошли как ${esc(ME.user)}. Здесь можно только смотреть, изменения делаются на компьютере.</p>`;
-      el.querySelector("#theme").onclick = () => { const t = root.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); LS.set("theme", t); go(); };
-      if (CLOUD) el.querySelector("#homescr").onclick = () => { addHome = true; CLOUD.home(); };
-      el.querySelector("#out").onclick = async () => { if (CLOUD) await CLOUD.forget(); else await fetch("/logout", { method: "POST" }).catch(() => {}); ME = null; login(); };
+      let run = 0;
+      const draw = (scroll) => {
+        const p = period(d), cols = columns(d, p), all = AN.kind === "all", buy = AN.kind === "buy", m = all && AN.metric === "prof" ? "rev" : AN.metric;
+        const I = { rev: 0, prof: 1, qty: 2 }[m], cash = m !== "qty", V = (x) => (cash ? conv(x)[0] : x), val = (c, b) => V(c.v[I + (b ? 4 : 0)]), T = cols.reduce((s, c) => s.map((x, i) => x + c.v[i]), [0, 0, 0, 0, 0, 0, 0, 0]);
+        const mx = Math.max(...cols.map((c) => (all ? Math.max(Math.abs(val(c)), Math.abs(val(c, true))) : Math.abs(val(c, buy)))), 1e-9), any = T.some((x) => x), u = cash ? sym(conv(0)[1]) : "шт";
+        const pick = cols.find((c) => c.from === AN.pick) || null, W = { all: "", sale: { rev: "Выручка", prof: "Прибыль", qty: "Продано" }[m], buy: { rev: "Обошлось", prof: "Цена завода", qty: "Куплено" }[m] }[AN.kind];
+        const bar = (v, cls) => `<i class="${v < 0 ? "neg" : cls}" style="height:${v ? Math.max(1.5, Math.abs(v) / mx * 100) : 0}%"></i>`, step = cols.length > 16 ? Math.ceil(cols.length / 10) : 1;
+        const has = (c) => c.v[3] || c.v[7], said = (c) => (all ? `продажи ${nf(val(c), 0)}, закупки ${nf(val(c, true), 0)} ${u}` : `${nf(val(c, buy), 0)} ${u}`);
+        el.innerHTML = `${seg("kind", KINDS, AN.kind)}${seg("view", [["days", "Дни"], ["months", "Месяцы"], ["years", "Годы"], ["range", "Промежуток"]], AN.view)}
+          ${AN.view === "months" ? `<div class="chips" id="ys">${[...new Set([...d.years, today().slice(0, 4)])].sort().reverse().map((y) => `<button data-y="${y}" aria-pressed="${y === AN.year}">${y}</button>`).join("")}</div>` : ""}
+          ${AN.view === "days" ? `<div class="step"><button class="btn ghost" data-step="-1" aria-label="Прошлый месяц">‹</button><input type="month" value="${AN.month}" aria-label="Месяц"><button class="btn ghost" data-step="1" aria-label="Следующий месяц">›</button></div>` : ""}
+          ${AN.view === "range" ? rangeInputs(AN.from, AN.to) + `<div class="chips">${[["7", "7 дней"], ["30", "30 дней"], ["90", "90 дней"], ["y", "С начала года"], ["all", "Всё время"]].map(([k, n]) => `<button data-quick="${k}">${n}</button>`).join("")}</div>` : ""}
+          <h2>${p.title}</h2><div class="stats">${all ? stat("Продажи", money(T[0])) + stat("Закупки", money(T[4])) + stat("Прибыль с продаж", money(T[1])) + stat("Продано / куплено", `${nf(T[2])} / ${nf(T[6])} шт`)
+            : buy ? stat("Закупки обошлись", money(T[4])) + stat("Из них цена завода", money(T[5])) + stat("Дорога, таможня и прочее", money(T[4] - T[5])) + stat("Куплено", nf(T[6]) + " шт")
+            : stat("Выручка", money(T[0])) + stat("Прибыль", money(T[1])) + stat("Наценка в среднем", T[0] > 0 && T[0] - T[1] > 0 ? nf(T[1] / (T[0] - T[1]) * 100, 1) + " %" : "—") + stat("Продано", nf(T[2]) + " шт")}</div>
+          <div style="height:14px"></div>${seg("metric", all ? [["rev", "Сумма"], ["qty", "Штуки"]] : buy ? [["rev", "Обошлось"], ["prof", "Цена завода"], ["qty", "Штуки"]] : [["prof", "Прибыль"], ["rev", "Выручка"], ["qty", "Штуки"]], m)}
+          <div class="chart"><output>${pick ? `${esc(pick.full)}: <b>${said(pick)}</b>` : `<span class="muted small">${any ? "Нажмите на столбик, чтобы увидеть подробности" : "За это время ничего нет"}</span>`}</output>
+            ${any ? `<div class="muted small top">${short(mx)} ${esc(u)}</div><div class="bars" style="--n:${cols.length}">${cols.map((c, i) => `<button data-c="${i}" ${has(c) ? "" : "disabled"} aria-pressed="${!pick || pick === c}" aria-label="${esc(c.full)}: ${said(c)}"><span class="pair">${all ? bar(val(c), "sale") + bar(val(c, true), "buy") : bar(val(c, buy), buy ? "buy" : "")}</span><em>${i % step === 0 || pick === c ? c.label : ""}</em></button>`).join("")}</div>` : ""}
+            ${all && any ? `<div class="legend small">${dot("var(--sale)")} Продажи ${dot("var(--buy)")} Закупки</div>` : ""}${cols.some((c) => !buy && !all && val(c) < 0) ? '<div class="small bad">Красный столбик: продали в убыток</div>' : ""}</div>
+          <div id="det"></div>`;
+        const set = (k, v) => { AN[k] = v; if (k !== "metric") AN.pick = null; saveAN(); draw(k === "view" || k === "year" || k === "month"); };
+        for (const k of ["kind", "view", "metric"]) onSeg(el, k, (v) => set(k, v));
+        el.querySelectorAll("[data-y]").forEach((b) => (b.onclick = () => set("year", b.dataset.y)));
+        el.querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => set("month", iso(new Date(+AN.month.slice(0, 4), +AN.month.slice(5) - 1 + +b.dataset.step, 1, 12)).slice(0, 7))));
+        const mi = el.querySelector('input[type="month"]'); if (mi) mi.onchange = () => { if (/^\d{4}-\d\d$/.test(mi.value)) set("month", mi.value); };
+        const range = (a, b) => { AN.from = a; AN.to = b; AN.pick = null; draw(true); };
+        onRange(el, range);
+        el.querySelectorAll("[data-quick]").forEach((b) => (b.onclick = () => { const k = b.dataset.quick, t = today(); range(k === "all" ? (d.days[0]?.[0] || t) : k === "y" ? t.slice(0, 4) + "-01-01" : dAdd(t, 1 - k), k === "all" && d.days.at(-1)?.[0] > t ? d.days.at(-1)[0] : t); }));
+        el.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => { const c = cols[+b.dataset.c]; AN.pick = AN.pick === c.from ? null : c.from; const x = el.querySelector(".bars").scrollLeft; draw(); el.querySelector(".bars").scrollLeft = x; }));
+        const bars = el.querySelector(".bars"); if (bars && scroll !== undefined) requestAnimationFrame(() => { const l = [...bars.querySelectorAll("button:not([disabled])")].pop(); if (l) bars.scrollLeft = l.offsetLeft - bars.clientWidth + 60; });
+        // подробности: выбранный столбик, а если отрезок не длиннее года — и без выбора
+        const det = el.querySelector("#det"), sel = pick || (p.group !== "year" && any ? p : null), my = ++run;
+        if (sel) details(det, d, sel, p.group, !!pick, m, () => my === run).catch((e) => { if (my !== run) return; if (e instanceof Auth) { forget(); return login(); } det.innerHTML = `<h2>Подробно</h2><div class="note">${esc(e.message)}</div>`; });
+      };
+      async function details(det, d, c, group, picked, m, live) {
+        det.innerHTML = '<div class="empty">Загружаю…</div>';
+        const a = (await opsIn(d, c.from, c.to)).filter(isKind); if (!live()) return;
+        const buy = AN.kind === "buy", all = AN.kind === "all", V = (r) => (m === "qty" ? r[O.qty] : m === "prof" ? r[O.qty] * (buy ? r[O.cost] : r[O.price] - r[O.cost]) : r[O.qty] * r[O.price]), show = (v) => (m === "qty" ? nf(v) + " шт" : money(v));
+        const by = (rows, key, name) => { const g = new Map(); for (const r of rows) { const k = r[key], x = g.get(k) || { name: name(k), v: 0 }; x.v += V(r); g.set(k, x); } return [...g.values()].sort((x, y) => y.v - x.v); };
+        const top = (t, rows, key, name) => { const g = by(rows, key, name); return g.length ? `<h2>${t}</h2><div>${hbars(g.slice(0, 10), (r) => r.v, (r) => esc(r.name), (r) => show(r.v))}${g.length > 10 ? `<p class="muted small">И ещё ${g.length - 10}</p>` : ""}</div>` : ""; };
+        const who = (id) => d.who.get(id) || "Не указан", s = a.filter((r) => !r[O.kind]), b = a.filter((r) => r[O.kind]);
+        const down = !picked ? "" : group === "year" ? "По месяцам этого года" : group === "month" ? "По дням этого месяца" : "";
+        det.innerHTML = `${picked ? `<div class="acts">${down ? `<button class="btn" data-down>${down}</button>` : ""}<button class="btn ghost" data-hist>Все операции</button></div>` : ""}
+          ${all ? top("Продали: товары", s, O.pid, (k) => pname(d, k)) + top("Закупили: товары", b, O.pid, (k) => pname(d, k)) : top(buy ? "Что закупили" : "Какие товары", a, O.pid, (k) => pname(d, k))}
+          ${s.length ? top("Кому продали", s, O.buyer, who) : ""}${b.length ? top("У кого закупили", b, O.sup, who) : ""}`;
+        const x = det.querySelector("[data-down]"); if (x) x.onclick = () => { if (group === "year") { AN.view = "months"; AN.year = c.from.slice(0, 4); } else { AN.view = "days"; AN.month = c.from.slice(0, 7); } AN.pick = null; draw(true); scrollTo(0, 0); };
+        const h = det.querySelector("[data-hist]"); if (h) h.onclick = () => { location.hash = `history/${c.from}/${c.to}`; };
+      }
+      draw(true);
     };
+  }],
+
+  history: ["История", "history", async (from = "", to = "") => {
+    const d = await base(), ok = /^\d{4}-\d\d-\d\d$/, on = ok.test(from) && ok.test(to), t = today(), m0 = t.slice(0, 7) + "-01", y0 = t.slice(0, 4) + "-01-01";
+    const cur = !on ? "" : from === m0 && to === t ? "m" : from === y0 && to === t ? "y" : "r";
+    return (el) => {
+      el.innerHTML = `${seg("kind", KINDS, AN.kind)}${chips([["#history", "Всё время", ""], [`#history/${m0}/${t}`, "Этот месяц", "m"], [`#history/${y0}/${t}`, "Этот год", "y"], [`#history/${dAdd(t, -29)}/${t}`, "Промежуток", "r"]], cur)}
+        ${cur === "r" ? rangeInputs(from, to) : ""}<input class="find" type="search" placeholder="Товар, покупатель, поставщик" aria-label="Поиск по истории" enterkeyhint="search"><div></div>`;
+      const box = el.lastElementChild, q = el.querySelector(".find"); let timer;
+      const draw = () => drawHistory(box, d, { ...(on ? { from, to } : {}), q: q.value.trim() });
+      q.oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 300); };
+      onRange(el, (a, b) => { location.hash = `history/${a}/${b}`; });
+      onSeg(el, "kind", (v) => { AN.kind = v; saveAN(); el.querySelectorAll("[data-seg] button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v)); draw(); });
+      draw();
+    };
+  }],
+
+  more: ["Ещё", "more", async () => (el) => {
+    const tip = addHome ? `<div class="note">Теперь откройте меню браузера: на iPhone «Поделиться» → «На экран „Домой“», на Android ⋮ → «Добавить на главный экран». В новом значке войдите ещё раз.</div>` : ""; addHome = false;
+    el.innerHTML = `${tip}${CLOUD ? cloudStamp() : ""}<div class="acts"><button class="btn ghost" id="theme">${root.dataset.theme === "dark" ? "Светлая тема" : "Тёмная тема"}</button><button class="btn ghost" id="out">Выйти</button></div>${CLOUD ? `<button class="btn ghost full" id="homescr">Поставить на экран «Домой»</button>` : ""}
+      <p class="muted small">Вы вошли как ${esc(ME.user)}. Здесь можно только смотреть, изменения делаются на компьютере в АгроУчёте.</p>`;
+    el.querySelector("#theme").onclick = () => { const t = root.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); LS.set("theme", t); go(); };
+    if (CLOUD) el.querySelector("#homescr").onclick = () => { addHome = true; CLOUD.home(); };
+    el.querySelector("#out").onclick = async () => { if (CLOUD) await CLOUD.forget(); else await fetch("/logout", { method: "POST" }).catch(() => {}); forget(); login(); };
   }],
 };
+const cloudStamp = () => { const at = CLOUD.at(), old = Date.now() - new Date(at) > 3 * 3600e3; return `<div class="${old ? "note" : "stamp"}">Данные на ${when(at)}${old ? ". С тех пор компьютер в офисе ничего не присылал" : ""}</div>`; };
 
 // ---------- каркас ----------
-const TABS = [["home", "Обзор"], ["leads", "Заявки"], ["stock", "Склад"], ["docs", "Документы"], ["more", "Ещё"]];
+const TABS = [["stock", "Склад"], ["charts", "Графики"], ["history", "История"], ["more", "Ещё"]];
 const setTitle = (t) => { const h = top_.querySelector("h1"); if (h) h.textContent = t; document.title = t + " — " + (BRAND.short || ""); };
 const mark = () => `<span class="mark">${BRAND.logo ? `<img src="${esc(BRAND.logo)}" alt="">` : esc((BRAND.short || "A").trim()[0].toUpperCase())}</span>`;
 
-function frame(name, args) {
-  const [title, side, tab] = PAGES[name], firm = ME.firms.find((f) => f.id === FIRM), root_ = TABS.some(([k]) => k === name) && !(name === "docs" && args[0]);
-  root.style.setProperty("--firm", color(firm?.color || "#c8102e"));
-  root.style.setProperty("--acc", side === "agro" ? "var(--firm)" : "var(--crm)");
+function frame(name) {
+  const [title, tab] = PAGES[name], firm = ME.firms.find((f) => f.id === FIRM), root_ = TABS.some(([k]) => k === name);
+  root.style.setProperty("--firm", color(firm?.color || "#c8102e")); root.style.setProperty("--acc", "var(--firm)");
   const other = CUR === "USD" ? "TJS" : "USD";
   top_.innerHTML = `<div class="bar1">${root_ ? mark() : `<button class="back" aria-label="Назад">${icon("back")}</button>`}<h1></h1><button class="cur" aria-label="Показать суммы в другой валюте: ${sym(other)}">${sym(CUR)}</button></div>
-    ${(side === "agro" || name === "home") && ME.firms.length > 1 ? `<div class="firms">${ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("")}</div>` : ""}`;
+    ${ME.firms.length > 1 ? `<div class="firms">${ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("")}</div>` : ""}`;
   setTitle(title);
   const b = top_.querySelector(".back"); if (b) b.onclick = () => (history.length > 1 ? history.back() : (location.hash = tab));
   top_.querySelector(".cur").onclick = () => { CUR = other; LS.set("cur", CUR); go(true); };
-  top_.querySelectorAll("[data-f]").forEach((x) => (x.onclick = () => {
-    FIRM = +x.dataset.f; LS.set("firm", FIRM); MONEY = null;
-    const to = { product: "stock", stock: "stock", purchase: "purchases", doc: "docs", docs: "docs", sales: "sales" }[name]; // у другой фирмы свои номера записей
-    if (to && location.hash !== "#" + to) location.hash = to; else go();
-  }));
+  top_.querySelectorAll("[data-f]").forEach((x) => (x.onclick = () => { FIRM = +x.dataset.f; LS.set("firm", FIRM); MONEY = null; AN.pick = null; if (name === "product") location.hash = "stock"; else go(); })); // у другой фирмы свои товары
   tabs.innerHTML = TABS.map(([k, n]) => `<a href="#${k}" ${k === tab ? 'aria-current="page"' : ""}>${icon(k)}${n}</a>`).join("");
   top_.hidden = tabs.hidden = false;
 }
 
 async function go(keep) {
-  const my = ++seq, [n, ...args] = location.hash.slice(1).split("/"), name = Object.hasOwn(PAGES, n) ? n : "home", y = scrollY;
+  const my = ++seq, [n, ...args] = location.hash.slice(1).split("/"), name = addHome ? "more" : Object.hasOwn(PAGES, n) ? n : "stock", y = scrollY;
   try {
     if (!ME) {
       ME = await api("me");
       if (!ME.firms.some((f) => f.id === FIRM)) FIRM = ME.firms[0]?.id || 0;
-      if (!CUR) CUR = ME.currency.display;
+      if (!CUR) CUR = ME.currency;
     }
     if (my !== seq) return;
-    frame(name, args);
+    frame(name);
     if (keep !== true) view.innerHTML = '<div class="empty">Загружаю…</div>';
-    if (FIRM && !MONEY) { const f = FIRM, d = await agro("dashboard").catch((e) => { if (e instanceof Auth) throw e; return null; }); if (f === FIRM) MONEY = d && d.money; }
-    const res = await PAGES[name][3](...args.map(decodeURIComponent));
+    const res = await PAGES[name][2](...args.map(decodeURIComponent));
     if (my !== seq) return;
     const el = document.createElement("div");
-    if (typeof res === "function") res(el); else el.innerHTML = res;
-    view.replaceChildren(el);
+    view.replaceChildren(el); // сначала на страницу: графику нужна его ширина
+    res(el);
     scrollTo(0, keep === true ? y : 0);
     loadedAt = Date.now();
   } catch (e) {
     if (my !== seq) return;
-    if (e instanceof Auth) { ME = null; return login(); }
+    if (e instanceof Auth) { forget(); return login(); }
     view.innerHTML = `<div class="note">${esc(e.message)}</div><button class="btn">Повторить</button>`;
     view.querySelector("button").onclick = () => go();
   }
@@ -308,21 +354,14 @@ function askLink() {
   f.onsubmit = async (e) => { e.preventDefault(); try { await CLOUD.setLink(f.elements.link.value); go(); } catch (x) { err.textContent = x.message; err.hidden = false; } };
 }
 
-// Фото открываем поверх страницы: в приложении с экрана «Домой» у нового окна нет кнопки «Назад».
-document.addEventListener("click", (e) => {
-  const a = e.target.closest("[data-img]"); if (!a) return;
-  e.preventDefault();
-  const o = document.createElement("button"); o.className = "big"; o.setAttribute("aria-label", "Закрыть фото");
-  o.innerHTML = `<img ${src(a.getAttribute("href"))} alt="">`; o.onclick = () => o.remove(); document.body.append(o); o.focus();
-});
-addEventListener("hashchange", () => { document.querySelector(".big")?.remove(); go(); });
-document.addEventListener("visibilitychange", () => { if (CLOUD) { if (!document.hidden) sync(); return; } if (!document.hidden && ME && Date.now() - loadedAt > 60000 && !view.contains(document.activeElement)) go(true); });
+addEventListener("hashchange", () => go());
+document.addEventListener("visibilitychange", () => { if (document.hidden) return; if (CLOUD) return sync(); if (ME && Date.now() - loadedAt > 60000 && !view.contains(document.activeElement)) { forget(); go(true); } });
 
 const brand = (b) => { if (!b) return; BRAND = b; if (b.own) root.style.setProperty("--crm", color(b.color)); };
 // Сначала показываем то, что уже есть в телефоне, потом тихо проверяем новое.
 async function sync() {
-  try { if (await CLOUD.refresh()) { ME = MONEY = null; brand(CLOUD.brand()); if (!view.contains(document.activeElement) || document.activeElement.tagName !== "INPUT") go(true); } }
-  catch (e) { if (e.auth) { ME = null; login(e.message); } else if (e.dead) view.insertAdjacentHTML("afterbegin", `<div class="note">${esc(e.message)}</div>`); }
+  try { if (await CLOUD.refresh()) { forget(); brand(CLOUD.brand()); if (!view.contains(document.activeElement) || document.activeElement.tagName !== "INPUT") go(true); } }
+  catch (e) { if (e.auth) { forget(); login(e.message); } else if (e.dead) view.insertAdjacentHTML("afterbegin", `<div class="note">${esc(e.message)}</div>`); }
 }
 if (CLOUD) {
   CLOUD.ready.catch(() => {}).then(() => { brand(CLOUD.brand()); return go(); }).then(sync);
