@@ -1,4 +1,4 @@
-// Просмотр АгроУчёта с телефона: склад, графики с прибылью, история продаж и закупок. Только чтение.
+// Просмотр с телефона: склад, графики с прибылью и история из АгроУчёта, заявки и клиенты из CRM. Только чтение.
 "use strict";
 const root = document.documentElement, $ = (q) => document.querySelector(q), view = $("#view"), top_ = $("#top"), tabs = $("#tabs");
 const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -16,6 +16,7 @@ const plural = (n, a, b, c) => `${nf(n)} ${n % 10 === 1 && n % 100 !== 11 ? a : 
 
 const I = {
   stock: '<path d="M3 8l9-5 9 5v9l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v9"/>', charts: '<path d="M5 20v-7M12 20V5M19 20v-10M3 20h18"/>',
+  crm: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
   history: '<path d="M4 12a8 8 0 108-8 8 8 0 00-6.5 3.3M4 4v4h4"/><path d="M12 8v4.5l3 2"/>', more: '<path d="M4 7h16M4 12h16M4 17h16"/>', back: '<path d="M15 5l-7 7 7 7"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
@@ -55,17 +56,17 @@ function ops(year) {
 }
 const forget = () => { ME = MONEY = D = null; OPS.clear(); };
 
-// ---------- деньги: АгроУчёт считает в валюте фирмы ----------
+// ---------- деньги: АгроУчёт считает в валюте фирмы, CRM — в своей базовой ----------
 const code = (c) => ({ "$": "USD", USD: "USD", "смн": "TJS", "сомони": "TJS", TJS: "TJS" })[c] || c;
 const sym = (c) => ({ USD: "$", TJS: "смн" })[c] || c;
-function conv(v) {
-  const f = code(MONEY?.currency || "$"), rate = num(MONEY?.rate2);
+function conv(v, from) {
+  const f = code(from || MONEY?.currency || "$"), rate = num(MONEY?.rate2) || num(ME.usd_rate);
   if (CUR && CUR !== f && rate > 0) { if (f === "USD" && CUR === "TJS") return [num(v) * rate, CUR]; if (f === "TJS" && CUR === "USD") return [num(v) / rate, CUR]; }
   return [num(v), f];
 }
-function money(v) {
+function money(v, from) {
   if (v === null || v === undefined || v === "") return "—";
-  const [x, c] = conv(v);
+  const [x, c] = conv(v, from);
   return `${nf(x, Math.abs(x) >= 1000 ? 0 : 2)} ${esc(sym(c))}`;
 }
 const short = (v) => { const a = Math.abs(v); return a >= 1e6 ? nf(v / 1e6, 1) + " млн" : a >= 1e4 ? nf(v / 1e3, 0) + " тыс" : a >= 1e3 ? nf(v / 1e3, 1) + " тыс" : nf(v, 0); };
@@ -170,6 +171,13 @@ function drawHistory(el, d, { from = "0000", to = "9999", pid = 0, q = "" } = {}
 const rangeInputs = (from, to) => `<div class="range"><label>С<input type="date" name="from" value="${from}"></label><label>По<input type="date" name="to" value="${to}"></label></div>`;
 const onRange = (el, f) => el.querySelectorAll(".range input").forEach((i) => (i.onchange = () => { let [a, b] = [...el.querySelectorAll(".range input")].map((x) => x.value); if (!a || !b || a < "1990") return; if (a > b) [a, b] = [b, a]; f(a, b); }));
 
+// ---------- CRM ----------
+const LEAD = { new: ["Новая заявка", "yellow"], in_work: ["Обсуждают / думает", "yellow"], won: ["Продано", "green"], lost: ["Отказ / нет ответа", "red"] };
+const cvar = (c) => `var(--${c || "none"})`;
+const PLAT = { instagram: "Instagram", tiktok: "TikTok", site: "Сайт", facebook: "Facebook", youtube: "YouTube", telegram: "Telegram", other: "Другое" };
+const tel = (p) => "+" + String(p).replace(/\D/g, "");
+const leadRow = (l) => it({ href: "#client/" + l.contact_id, l: dot(cvar(LEAD[l.status]?.[1])), t: esc(l.contact_name || tel(l.contact_phone)), s: `${esc(l.product_name || "товар не уточнён")}${l.quantity ? " · " + esc(l.quantity) : ""}<br>${LEAD[l.status]?.[0] || esc(l.status)}${l.lost_reason ? ": " + esc(l.lost_reason) : ""}${l.seller_name ? " · " + esc(l.seller_name) : ""}`, rs: when(l.created_at).replace(" ", "<br>") });
+
 // ---------- страницы: [название, вкладка, что рисует] ----------
 const PAGES = {
   stock: ["Склад", "stock", async (st = "") => {
@@ -272,10 +280,48 @@ const PAGES = {
     };
   }],
 
+  crm: ["CRM", "crm", async () => {
+    const [o, leads] = await Promise.all([api("crm/overview"), api("crm/leads?limit=5&status=")]);
+    return `${CLOUD ? cloudStamp() : ""}<div class="stats">${stat("Открытые заявки", nf(o.open_leads), "#leads")}${stat("Новые клиенты за 7 дней", nf(o.new_contacts_7d), "#clients")}${stat("Переходы из соцсетей за 7 дней", nf(o.clicks_7d), "#social")}${stat("Продано за 30 дней", nf(o.won_leads_30d), "#leads/won")}</div>
+      <h2>Разделы</h2>${list([["leads", "Заявки"], ["clients", "Клиенты и чаты"], ["demand", "Спрос"], ["social", "Соцсети"], ["sellers", "Продавцы"]].map(([h, n]) => it({ href: "#" + h, t: n })))}
+      <h2>Последние заявки <a href="#leads">Все</a></h2>${list(leads.map(leadRow), "Заявок пока нет")}`;
+  }],
+  leads: ["Заявки", "crm", async (st = "") => {
+    const a = await api("crm/leads?limit=500&status=" + encodeURIComponent(st));
+    return (el) => { el.innerHTML = chips([["#leads", "Все", ""], ["#leads/new", "Новые", "new"], ["#leads/in_work", "Думают", "in_work"], ["#leads/won", "Продано", "won"], ["#leads/lost", "Отказ", "lost"]], st) + "<div></div>"; finder(el.lastElementChild, a, leadRow, { hay: (l) => [l.contact_name, l.contact_phone, l.product_name, l.seller_name, l.note].join(" "), ph: "Клиент, телефон, товар", empty: "Таких заявок нет" }); };
+  }],
+  clients: ["Клиенты и чаты", "crm", async () => {
+    const a = await api("crm/contacts?limit=1000");
+    return (el) => finder(el, a, (c) => it({ href: "#client/" + c.id, l: dot(cvar(c.color)), t: esc(c.name || tel(c.phone)), s: esc((c.last_message || "").slice(0, 90)), rs: when(c.last_seen).replace(" ", "<br>") }), { hay: (c) => [c.name, c.phone, c.note, c.last_message].join(" "), ph: "Имя, телефон, сообщение", empty: "Клиентов пока нет" });
+  }],
+  client: ["Клиент", "crm", async (id) => {
+    const { contact: c, messages, leads, wa_link } = await api("crm/contacts/" + +id);
+    return `<div class="head"><div class="t">${esc(c.name || "Без имени")}</div><div class="muted">${tel(c.phone)}${c.source_name ? " · " + esc(c.source_name) : ""}</div></div>
+      <div class="acts"><a class="btn" href="tel:${tel(c.phone)}">Позвонить</a>${/^https:/.test(wa_link) ? `<a class="btn ghost" href="${esc(wa_link)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div>
+      ${c.note ? `<div class="note">${esc(c.note)}</div>` : ""}
+      ${leads.length ? `<h2>Заявки</h2>${list(leads.map((l) => it({ l: dot(cvar(LEAD[l.status]?.[1])), t: esc(l.product_name || "Товар не уточнён"), s: [LEAD[l.status]?.[0], esc(l.lost_reason), esc(l.quantity), l.seller_name && "продавец: " + esc(l.seller_name), esc(l.note)].filter(Boolean).join(" · "), r: l.amount ? money(l.amount, ME.base) : "", rs: when(l.created_at).slice(0, 10) })))}` : ""}
+      <h2>Переписка</h2>${messages.length ? messages.map((m) => `<div class="msg ${m.direction === "out" ? "out" : ""}">${esc(m.body)}<time>${m.direction === "out" ? (m.author === "ai" ? "ИИ · " : "Мы · ") : ""}${when(m.created_at)}</time></div>`).join("") : list([], "Сообщений нет")}`;
+  }],
+  demand: ["Спрос", "crm", async (d = "30") => {
+    const [a, lost] = await Promise.all([api("crm/demand?days=" + +d), api("crm/lost?days=" + +d)]);
+    const asks = (r) => plural(r.requests, "раз", "раза", "раз");
+    return `${chips([["#demand/7", "7 дней", "7"], ["#demand/30", "30 дней", "30"], ["#demand/90", "90 дней", "90"]], d)}
+      <h2>Чаще всего спрашивают</h2>${hbars(a.top, (r) => r.requests, (r) => `${esc(r.name)}${r.in_stock ? "" : ' <span class="bad small">нет на складе</span>'}`, asks)}
+      <h2>Спрашивают, а в каталоге нет</h2>${hbars(a.unmet, (r) => r.requests, (r) => esc(r.name), asks)}
+      <h2>Почему не купили</h2>${hbars(lost, (r) => r.count, (r) => esc(r.reason), (r) => nf(r.count))}`;
+  }],
+  social: ["Соцсети", "crm", async (d = "30") => {
+    const a = await api("crm/social?days=" + +d);
+    return `${chips([["#social/7", "7 дней", "7"], ["#social/30", "30 дней", "30"], ["#social/90", "90 дней", "90"]], d)}
+      ${a.accounts.length ? a.accounts.map((x) => `<h2>${esc(x.name)} <small>${PLAT[x.platform] || esc(x.platform)}</small></h2><div class="stats">${stat("Переходы", nf(x.clicks))}${stat("Написали", nf(x.contacts))}${stat("Заявки", nf(x.leads))}${stat("Продано", nf(x.won))}</div>`).join("") : list([], "Ссылки на соцсети ещё не добавлены в CRM")}
+      <h2>Написали напрямую</h2><div class="stats">${stat("Клиенты", nf(a.no_source.contacts))}${stat("Заявки", nf(a.no_source.leads))}</div>`;
+  }],
+  sellers: ["Продавцы", "crm", async () => list((await api("crm/sellers")).map((s) => it({ l: dot(cvar(s.active ? "green" : "")), t: esc(s.name), s: `<a href="tel:${tel(s.phone)}">${tel(s.phone)}</a>`, r: nf(s.open_leads), rs: "открытых заявок" })), "Продавцы ещё не добавлены")],
+
   more: ["Ещё", "more", async () => (el) => {
     const tip = addHome ? `<div class="note">Теперь откройте меню браузера: на iPhone «Поделиться» → «На экран „Домой“», на Android ⋮ → «Добавить на главный экран». В новом значке войдите ещё раз.</div>` : ""; addHome = false;
     el.innerHTML = `${tip}${CLOUD ? cloudStamp() : ""}<div class="acts"><button class="btn ghost" id="theme">${root.dataset.theme === "dark" ? "Светлая тема" : "Тёмная тема"}</button><button class="btn ghost" id="out">Выйти</button></div>${CLOUD ? `<button class="btn ghost full" id="homescr">Поставить на экран «Домой»</button>` : ""}
-      <p class="muted small">Вы вошли как ${esc(ME.user)}. Здесь можно только смотреть, изменения делаются на компьютере в АгроУчёте.</p>`;
+      <p class="muted small">Вы вошли как ${esc(ME.user)}. Здесь можно только смотреть, изменения делаются на компьютере.</p>`;
     el.querySelector("#theme").onclick = () => { const t = root.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); LS.set("theme", t); go(); };
     if (CLOUD) el.querySelector("#homescr").onclick = () => { addHome = true; CLOUD.home(); };
     el.querySelector("#out").onclick = async () => { if (CLOUD) await CLOUD.forget(); else await fetch("/logout", { method: "POST" }).catch(() => {}); forget(); login(); };
@@ -284,16 +330,16 @@ const PAGES = {
 const cloudStamp = () => { const at = CLOUD.at(), old = Date.now() - new Date(at) > 3 * 3600e3; return `<div class="${old ? "note" : "stamp"}">Данные на ${when(at)}${old ? ". С тех пор компьютер в офисе ничего не присылал" : ""}</div>`; };
 
 // ---------- каркас ----------
-const TABS = [["stock", "Склад"], ["charts", "Графики"], ["history", "История"], ["more", "Ещё"]];
+const TABS = [["stock", "Склад"], ["charts", "Графики"], ["history", "История"], ["crm", "CRM"], ["more", "Ещё"]];
 const setTitle = (t) => { const h = top_.querySelector("h1"); if (h) h.textContent = t; document.title = t + " — " + (BRAND.short || ""); };
 const mark = () => `<span class="mark">${BRAND.logo ? `<img src="${esc(BRAND.logo)}" alt="">` : esc((BRAND.short || "A").trim()[0].toUpperCase())}</span>`;
 
 function frame(name) {
   const [title, tab] = PAGES[name], firm = ME.firms.find((f) => f.id === FIRM), root_ = TABS.some(([k]) => k === name);
-  root.style.setProperty("--firm", color(firm?.color || "#c8102e")); root.style.setProperty("--acc", "var(--firm)");
+  root.style.setProperty("--firm", color(firm?.color || "#c8102e")); root.style.setProperty("--acc", tab === "crm" ? "var(--crm)" : "var(--firm)");
   const other = CUR === "USD" ? "TJS" : "USD";
   top_.innerHTML = `<div class="bar1">${root_ ? mark() : `<button class="back" aria-label="Назад">${icon("back")}</button>`}<h1></h1><button class="cur" aria-label="Показать суммы в другой валюте: ${sym(other)}">${sym(CUR)}</button></div>
-    ${ME.firms.length > 1 ? `<div class="firms">${ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("")}</div>` : ""}`;
+    ${tab !== "crm" && ME.firms.length > 1 ? `<div class="firms">${ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("")}</div>` : ""}`;
   setTitle(title);
   const b = top_.querySelector(".back"); if (b) b.onclick = () => (history.length > 1 ? history.back() : (location.hash = tab));
   top_.querySelector(".cur").onclick = () => { CUR = other; LS.set("cur", CUR); go(true); };
@@ -317,7 +363,7 @@ async function go(keep) {
     if (my !== seq) return;
     const el = document.createElement("div");
     view.replaceChildren(el); // сначала на страницу: графику нужна его ширина
-    res(el);
+    if (typeof res === "function") res(el); else el.innerHTML = res;
     scrollTo(0, keep === true ? y : 0);
     loadedAt = Date.now();
   } catch (e) {

@@ -88,6 +88,10 @@ window.CLOUD = (() => {
     const A = B.api, firm = /^agro\/\d+\//.exec(path);
     if (firm && A[firm[0] + "error"]) throw new Error(A[firm[0] + "error"]);
     if (path === "me") return { ...A.me, user: NAME };
+    const lead = /^crm\/leads\?limit=(\d+)&status=(\w*)$/.exec(path), chat = /^crm\/contacts\/(\d+)$/.exec(path);
+    if (lead) return A["crm/leads"].filter((l) => !lead[2] || l.status === lead[2]).slice(0, +lead[1]);
+    if (chat) { const c = JSON.parse(dec.decode(await part("crm/chats/" + Math.floor(chat[1] / 50))))[chat[1]]; if (!c) throw new Error("Этого клиента ещё нет в копии."); return c; } // 50 — chatBlock в cloud.go
+    if (path.startsWith("crm/contacts?")) return A["crm/contacts"];
     return path in A ? A[path] : JSON.parse(dec.decode(await part(path)));
   }
 
@@ -98,7 +102,7 @@ window.CLOUD = (() => {
     const store = await caches.open("files"), k = "./file?n=" + encodeURIComponent(n), hit = await store.match(k);
     let b = hit && new Uint8Array(await hit.arrayBuffer());
     if (!b) {
-      try { b = await fetchRaw(n, { cache: "no-store" }); } catch (e) { throw e.missing ? new Error("История ещё загружается с компьютера. Попробуйте через несколько минут.") : e; }
+      try { b = await fetchRaw(n, { cache: "no-store" }); } catch (e) { throw e.missing ? new Error("Эта часть ещё загружается с компьютера. Попробуйте через несколько минут.") : e; }
       await store.put(k, new Response(b)).catch(() => {});
     }
     try { return await unzip(await open(KEY, n, b)); } catch { await store.delete(k); throw new Error("Данные пришли повреждёнными. Попробуйте ещё раз."); }

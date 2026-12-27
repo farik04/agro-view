@@ -86,6 +86,9 @@ input, select { width: 100%; padding: 11px 13px; border: 1px solid var(--line); 
 .login .mark { width: 60px; height: 60px; border-radius: 16px; font-size: 26px; }
 .login h1 { margin: 0; font-size: 24px; } .login label { display: grid; gap: 5px; font-size: 14px; color: var(--muted); } .login input { color: var(--ink); }
 
+.msg { max-width: 84%; width: fit-content; margin: 0 0 8px; padding: 9px 13px; border-radius: 15px 15px 15px 4px; background: var(--panel); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.out { margin-left: auto; border-radius: 15px 15px 4px 15px; background: color-mix(in srgb, var(--acc) 14%, var(--panel)); }
+.msg time { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
 .buy { color: var(--buy); }
 .seg { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 3px; margin-bottom: 10px; }
 .seg button { flex: 1; min-width: 0; min-height: 38px; border: 0; background: none; border-radius: 9px; padding: 0 2px; font-size: 13px; color: var(--muted); }
