@@ -148,10 +148,10 @@ function drawHistory(el, d, { from = "0000", to = "9999", pid = 0, q = "" } = {}
   const words = q.toLowerCase().split(/\s+/).filter(Boolean), years = d.years.filter((y) => y >= from.slice(0, 4) && y <= to.slice(0, 4)).reverse();
   const hit = (r) => isKind(r) && (!pid || r[O.pid] === pid) && r[0] >= from && r[0] <= to && (!words.length || (() => { const h = [pname(d, r[O.pid]), d.who.get(r[O.sup]), d.who.get(r[O.buyer]), r[O.note], day(r[0])].join(" ").toLowerCase(); return words.every((w) => h.includes(w)); })());
   let buf = [], month = ""; const my = (el._run = {});
-  el.innerHTML = '<div></div><div class="empty">Загружаю…</div>';
+  el.innerHTML = '<div></div><div class="empty wait">Загружаю…</div>';
   const [box, foot] = el.children;
   async function more() {
-    foot.className = "empty"; foot.textContent = "Загружаю…";
+    foot.className = "empty wait"; foot.textContent = "Загружаю…";
     try { while (buf.length < 60 && years.length) { const y = years[0], a = await ops(y); if (el._run !== my) return; years.shift(); buf = buf.concat(a.filter(hit)); } }
     catch (e) { if (el._run !== my) return; if (e instanceof Auth) { forget(); return login(); } foot.className = ""; foot.innerHTML = `<div class="note">${esc(e.message)}</div><button class="btn ghost full">Повторить</button>`; foot.querySelector("button").onclick = more; return; }
     let n = Math.min(buf.length, 60); while (n < buf.length && buf[n][0] === buf[n - 1][0]) n++; // день не разрываем
@@ -249,7 +249,7 @@ const PAGES = {
         if (sel) details(det, d, sel, p.group, !!pick, m, () => my === run).catch((e) => { if (my !== run) return; if (e instanceof Auth) { forget(); return login(); } det.innerHTML = `<h2>Подробно</h2><div class="note">${esc(e.message)}</div>`; });
       };
       async function details(det, d, c, group, picked, m, live) {
-        det.innerHTML = '<div class="empty">Загружаю…</div>';
+        det.innerHTML = '<div class="empty wait">Загружаю…</div>';
         const a = (await opsIn(d, c.from, c.to)).filter(isKind); if (!live()) return;
         const buy = AN.kind === "buy", all = AN.kind === "all", V = (r) => (m === "qty" ? r[O.qty] : m === "prof" ? r[O.qty] * (buy ? r[O.cost] : r[O.price] - r[O.cost]) : r[O.qty] * r[O.price]), show = (v) => (m === "qty" ? nf(v) + " шт" : money(v));
         const by = (rows, key, name) => { const g = new Map(); for (const r of rows) { const k = r[key], x = g.get(k) || { name: name(k), v: 0 }; x.v += V(r); g.set(k, x); } return [...g.values()].sort((x, y) => y.v - x.v); };
@@ -422,12 +422,15 @@ function frame(name) {
   const b = top_.querySelector(".back"); if (b) b.onclick = () => (history.length > 1 ? history.back() : (location.hash = TABS.some(([k]) => k === tab) ? tab : "stock"));
   top_.querySelector("button.cur").onclick = () => { CUR = other; LS.set("cur", CUR); go(true); };
   top_.querySelectorAll("[data-f]").forEach((x) => (x.onclick = () => { FIRM = +x.dataset.f; LS.set("firm", FIRM); MONEY = null; AN.pick = null; if (name === "product") location.hash = "stock"; else go(); })); // у другой фирмы свои товары
-  tabs.innerHTML = TABS.map(([k, n]) => `<a href="#${k}" ${k === tab ? 'aria-current="page"' : ""}>${icon(k)}${n}</a>`).join("");
+  if (!tabs.children.length) tabs.innerHTML = TABS.map(([k, n]) => `<a href="#${k}">${icon(k)}${n}</a>`).join("");
+  TABS.forEach(([k], i) => (k === tab ? tabs.children[i].setAttribute("aria-current", "page") : tabs.children[i].removeAttribute("aria-current")));
   top_.hidden = tabs.hidden = false;
 }
 
+// Прежняя страница остаётся на экране, пока новая не готова: шапка, вкладка и содержимое меняются одним кадром, без мигания.
 async function go(keep) {
   const my = ++seq, [n, ...args] = location.hash.slice(1).split("/"), name = addHome ? "more" : Object.hasOwn(PAGES, n) ? n : "stock", y = scrollY;
+  const slow = setTimeout(() => { if (my !== seq) return; if (ME) frame(name); if (keep !== true) { view.innerHTML = '<div class="empty">Загружаю…</div>'; scrollTo(0, 0); } }, 250);
   try {
     if (!ME) {
       ME = await api("me");
@@ -435,10 +438,9 @@ async function go(keep) {
       if (!CUR) CUR = ME.currency;
     }
     if (my !== seq) return;
-    frame(name);
-    if (keep !== true) view.innerHTML = '<div class="empty">Загружаю…</div>';
     const res = await PAGES[name][2](...args.map(decodeURIComponent));
     if (my !== seq) return;
+    clearTimeout(slow); frame(name);
     const el = document.createElement("div");
     view.replaceChildren(el); // сначала на страницу: графику нужна его ширина
     if (typeof res === "function") res(el); else el.innerHTML = res;
@@ -446,7 +448,9 @@ async function go(keep) {
     loadedAt = Date.now();
   } catch (e) {
     if (my !== seq) return;
+    clearTimeout(slow);
     if (e instanceof Auth) { forget(); return login(); }
+    if (ME) frame(name);
     view.innerHTML = `<div class="note">${esc(e.message)}</div><button class="btn">Повторить</button>`;
     view.querySelector("button").onclick = () => go();
   }

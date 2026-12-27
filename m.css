@@ -111,3 +111,5 @@ input, select { width: 100%; padding: 11px 13px; border: 1px solid var(--line); 
 .gear { display: flex; align-items: center; text-decoration: none; padding: 0 11px; margin-right: 8px; } .gear .i { width: 20px; height: 20px; }
 .send { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; } .send label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 12px; min-width: 0; }
 .send input, .send select { width: 100%; margin-top: 5px; min-width: 0; color: var(--ink); } .send .btn { width: 100%; } .send p { margin: 12px 0 0; }
+.wait { animation: wait 0s .3s both; } @keyframes wait { from { opacity: 0; } to { opacity: 1; } } /* быстрая загрузка — без мигания надписи */
+#tabs a:active { opacity: .55; }
