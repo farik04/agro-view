@@ -1,4 +1,4 @@
-// Просмотр с телефона: склад, графики с прибылью и история из АгроУчёта, заявки и клиенты из CRM. Только чтение.
+// Просмотр с телефона: склад, графики с прибылью и история из АгроУчёта, заявки и клиенты из CRM. Прислать можно файл и аккаунт соцсети.
 "use strict";
 const root = document.documentElement, $ = (q) => document.querySelector(q), view = $("#view"), top_ = $("#top"), tabs = $("#tabs");
 const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -16,6 +16,7 @@ const plural = (n, a, b, c) => `${nf(n)} ${n % 10 === 1 && n % 100 !== 11 ? a : 
 
 const I = {
   stock: '<path d="M3 8l9-5 9 5v9l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v9"/>', charts: '<path d="M5 20v-7M12 20V5M19 20v-10M3 20h18"/>',
+  send: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 15v5h16v-5"/>',
   crm: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
   history: '<path d="M4 12a8 8 0 108-8 8 8 0 00-6.5 3.3M4 4v4h4"/><path d="M12 8v4.5l3 2"/>', more: '<path d="M4 7h16M4 12h16M4 17h16"/>', back: '<path d="M15 5l-7 7 7 7"/>',
 };
@@ -318,10 +319,50 @@ const PAGES = {
   }],
   sellers: ["Продавцы", "crm", async () => list((await api("crm/sellers")).map((s) => it({ l: dot(cvar(s.active ? "green" : "")), t: esc(s.name), s: `<a href="tel:${tel(s.phone)}">${tel(s.phone)}</a>`, r: nf(s.open_leads), rs: "открытых заявок" })), "Продавцы ещё не добавлены")],
 
+  send: ["Отправить", "send", async () => (el) => {
+    if (CLOUD && !CLOUD.canSend()) { el.innerHTML = '<div class="note">Отправка с телефона ещё не включена. Её включают на компьютере: CRM → «Настройки» → «Телефон». После этого понадобится новая ссылка.</div>'; return; }
+    el.innerHTML = `${seg("what", [["file", "Файл в АгроУчёт"], ["account", "Соцсеть в CRM"]], WHAT)}<form class="panel send" novalidate></form><h2>Что отправлено</h2><div id="sent"></div>`;
+    const f = el.querySelector("form"), box = el.querySelector("#sent");
+    onSeg(el, "what", (v) => { if (f.dataset.busy) return; WHAT = v; go(true); });
+    f.innerHTML = WHAT === "file" ? `${ME.firms.length > 1 ? `<label>Фирма<select name="firm">${ME.firms.map((x) => `<option value="${x.id}" ${x.id === FIRM ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>` : ""}
+        <label>Файлы или фото<input type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.rtf,.odt,.txt,image/*"></label>
+        <label>Комментарий, если нужен<input name="note" maxlength="500" autocomplete="off"></label><div class="note" hidden></div><button class="btn">Отправить</button>
+        <p class="muted small">Отсканировать на iPhone: «Файлы» → ⋯ → «Отсканировать документы», сохраните и выберите файл здесь. АгроУчёт сам прочтёт его и положит в нужную папку.</p>`
+      : `<label>Соцсеть<select name="platform">${Object.entries(PLAT).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
+        <label>Название<input name="name" maxlength="80" placeholder="Например: Instagram, запчасти" autocomplete="off"></label><label>Ник или адрес<input name="handle" maxlength="200" placeholder="@название" autocapitalize="off" autocomplete="off"></label>
+        <div class="note" hidden></div><button class="btn">Добавить</button><p class="muted small">Аккаунт появится в CRM в разделе «Соцсети → WhatsApp», там же будет ссылка для профиля. Отвечать клиентам будет человек, не ИИ.</p>`;
+    const msg = f.querySelector(".note"), b = f.querySelector("button"), label = b.textContent, say = (t) => { msg.textContent = t; msg.hidden = !t; };
+    f.onsubmit = async (e) => {
+      e.preventDefault(); say("");
+      const x = f.elements, files = WHAT === "file" ? [...x.files.files] : [null];
+      if (!files.length) return say("Выберите файл");
+      if (WHAT === "account" && !x.name.value.trim() && !x.handle.value.trim()) return say("Впишите название или ник");
+      f.dataset.busy = b.disabled = true; let n = 0;
+      try {
+        for (const one of files) {
+          const at = new Date().toISOString(), pre = files.length > 1 ? `Файл ${n + 1} из ${files.length}: ` : "";
+          b.textContent = pre + "отправляю…";
+          if (one) { const file = await toFile(one, n); await sendOne({ kind: "file", at, firm: x.firm ? +x.firm.value : FIRM, name: file.name, note: x.note.value.trim() }, file, (p) => { b.textContent = `${pre}${Math.round(p * 100)} %`; }); }
+          else await sendOne({ kind: "account", at, platform: x.platform.value, name: x.name.value.trim(), handle: x.handle.value.trim() }, null, () => {});
+          n++;
+        }
+        f.reset(); b.textContent = "Отправлено ✓"; setTimeout(() => { b.textContent = label; }, 2500);
+      } catch (err) {
+        if (err.auth || err instanceof Auth) { if (CLOUD) await CLOUD.forget(); forget(); return login(err.message); }
+        say((n ? `Отправлено ${n} из ${files.length}. ` : "") + err.message); b.textContent = label;
+        if (n && x.files) { const left = new DataTransfer(); files.slice(n).forEach((z) => left.items.add(z)); x.files.files = left.files; } // повтор отправит только оставшиеся
+      }
+      delete f.dataset.busy; b.disabled = false; SENT();
+    };
+    const mine = (SENT = async () => { if (!box.isConnected) return; const a = await sentList(); if (box.isConnected) box.innerHTML = list(a.map((d) => it({ l: dot(d.c), t: esc(d.title), s: [d.text, [d.who, when(d.at)].filter(Boolean).map(esc).join(" · ")].filter(Boolean).join("<br>") })), "Пока ничего"); });
+    mine();
+    const timer = setInterval(() => { if (!box.isConnected) return clearInterval(timer); if (!document.hidden) CLOUD ? sync() : mine(); }, 60000);
+  }],
+
   more: ["Ещё", "more", async () => (el) => {
     const tip = addHome ? `<div class="note">Теперь откройте меню браузера: на iPhone «Поделиться» → «На экран „Домой“», на Android ⋮ → «Добавить на главный экран». В новом значке войдите ещё раз.</div>` : ""; addHome = false;
     el.innerHTML = `${tip}${CLOUD ? cloudStamp() : ""}<div class="acts"><button class="btn ghost" id="theme">${root.dataset.theme === "dark" ? "Светлая тема" : "Тёмная тема"}</button><button class="btn ghost" id="out">Выйти</button></div>${CLOUD ? `<button class="btn ghost full" id="homescr">Поставить на экран «Домой»</button>` : ""}
-      <p class="muted small">Вы вошли как ${esc(ME.user)}. Здесь можно только смотреть, изменения делаются на компьютере.</p>`;
+      <p class="muted small">Вы вошли как ${esc(ME.user)}. Отсюда можно смотреть и отправлять новое. Изменить или удалить данные можно только на компьютере.</p>`;
     el.querySelector("#theme").onclick = () => { const t = root.dataset.theme === "dark" ? "light" : "dark"; setTheme(t); LS.set("theme", t); go(); };
     if (CLOUD) el.querySelector("#homescr").onclick = () => { addHome = true; CLOUD.home(); };
     el.querySelector("#out").onclick = async () => { if (CLOUD) await CLOUD.forget(); else await fetch("/logout", { method: "POST" }).catch(() => {}); forget(); login(); };
@@ -329,8 +370,45 @@ const PAGES = {
 };
 const cloudStamp = () => { const at = CLOUD.at(), old = Date.now() - new Date(at) > 3 * 3600e3; return `<div class="${old ? "note" : "stamp"}">Данные на ${when(at)}${old ? ". С тех пор компьютер в офисе ничего не присылал" : ""}</div>`; };
 
+// ---------- отправка ----------
+let WHAT = "file", SENT = null;
+// Что стало с отправленным: из этого телефона, из CRM и из АгроУчёта. Последнее слово за АгроУчётом.
+async function sentList() {
+  const m = new Map(), get = (p) => api(p).catch(() => []), add = (d, c, text) => m.set(d.uid, { ...m.get(d.uid), uid: d.uid, at: d.sent || d.at || m.get(d.uid)?.at, who: d.who || "", title: d.title || d.name, c, text });
+  const [mine, crm, ...firms] = await Promise.all([CLOUD ? CLOUD.sent() : [], get("crm/device"), ...ME.firms.map((f) => get(`agro/${f.id}/device`))]);
+  for (const d of mine) add(d, "var(--none)", "В пути: компьютер в офисе ещё не забрал");
+  for (const d of crm) add(d, cvar(d.ok ? (d.kind === "file" ? "yellow" : "green") : "red"), d.ok && d.kind === "file" ? "На компьютере, ждёт АгроУчёт" : (d.ok ? "" : "Не выполнено: ") + esc(d.detail));
+  for (const d of firms.flat()) add(d, cvar({ done: "green", check: "yellow", wait: "yellow" }[d.state] || ""), { done: "Положен: " + esc(d.place), check: "Программа не уверена, ждёт проверки на компьютере", wait: "АгроУчёт читает файл", gone: "Удалён на компьютере" }[d.state]);
+  return [...m.values()].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 100);
+}
+const EXT = /\.(pdf|docx?|odt|rtf|jpe?g|png|xlsx?|txt)$/i;
+async function toFile(f, i) {
+  let name = f.name || "Файл";
+  if (f.type.startsWith("image/") && !/\.(jpe?g|png)$/i.test(name) || /\.hei[cf]$/i.test(name)) { // HEIC с iPhone: АгроУчёт понимает только JPG и PNG
+    try {
+      const img = await createImageBitmap(f), k = Math.min(1, 2600 / Math.max(img.width, img.height)), cv = document.createElement("canvas");
+      cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+      f = await new Promise((ok, no) => cv.toBlob((b) => (b ? ok(b) : no()), "image/jpeg", 0.9)); name = name.replace(/\.[^.]*$/, "") + ".jpg";
+    } catch { throw new Error(`«${name}» не открывается. Сохраните фото как JPG или отсканируйте в PDF.`); }
+  }
+  if (/^image\.(jpe?g|png)$/i.test(name)) name = `Фото ${when(new Date()).replace(":", "-")}${i ? " " + (i + 1) : ""}${name.slice(5)}`; // снято камерой: у всех одно имя
+  if (!EXT.test(name)) throw new Error(`«${name}» не подходит. Можно PDF, Word, Excel и фото.`);
+  if (!f.size) throw new Error(`«${name}» пустой`);
+  if (f.size > 25 * 1048576) throw new Error(`«${name}» больше 25 МБ`);
+  return new File([f], name, { type: f.type });
+}
+async function sendOne(meta, file, step) {
+  const uid = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
+  if (CLOUD) return CLOUD.send(uid, meta, file, step);
+  let r;
+  try { r = await fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Uid": uid, "X-Meta": btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(meta)))) }, body: file || "" }); }
+  catch { throw new Error("Нет связи с офисным компьютером, не отправлено."); }
+  if (r.status === 401) throw new Auth("Войдите ещё раз");
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Не получилось отправить");
+}
+
 // ---------- каркас ----------
-const TABS = [["stock", "Склад"], ["charts", "Графики"], ["history", "История"], ["crm", "CRM"], ["more", "Ещё"]];
+const TABS = [["stock", "Склад"], ["charts", "Графики"], ["history", "История"], ["crm", "CRM"], ["send", "Отправить"]];
 const setTitle = (t) => { const h = top_.querySelector("h1"); if (h) h.textContent = t; document.title = t + " — " + (BRAND.short || ""); };
 const mark = () => `<span class="mark">${BRAND.logo ? `<img src="${esc(BRAND.logo)}" alt="">` : esc((BRAND.short || "A").trim()[0].toUpperCase())}</span>`;
 
@@ -338,11 +416,11 @@ function frame(name) {
   const [title, tab] = PAGES[name], firm = ME.firms.find((f) => f.id === FIRM), root_ = TABS.some(([k]) => k === name);
   root.style.setProperty("--firm", color(firm?.color || "#c8102e")); root.style.setProperty("--acc", tab === "crm" ? "var(--crm)" : "var(--firm)");
   const other = CUR === "USD" ? "TJS" : "USD";
-  top_.innerHTML = `<div class="bar1">${root_ ? mark() : `<button class="back" aria-label="Назад">${icon("back")}</button>`}<h1></h1><button class="cur" aria-label="Показать суммы в другой валюте: ${sym(other)}">${sym(CUR)}</button></div>
-    ${tab !== "crm" && ME.firms.length > 1 ? `<div class="firms">${ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("")}</div>` : ""}`;
+  top_.innerHTML = `<div class="bar1">${root_ ? mark() : `<button class="back" aria-label="Назад">${icon("back")}</button>`}<h1></h1>${name === "more" ? "" : `<a class="cur gear" href="#more" aria-label="Ещё: тема и выход">${icon("more")}</a>`}<button class="cur" aria-label="Показать суммы в другой валюте: ${sym(other)}">${sym(CUR)}</button></div>
+    ${tab !== "crm" && tab !== "send" && ME.firms.length > 1 ? `<div class="firms">${ME.firms.map((f) => `<button data-f="${f.id}" aria-pressed="${f.id === FIRM}">${esc(f.name)}</button>`).join("")}</div>` : ""}`;
   setTitle(title);
-  const b = top_.querySelector(".back"); if (b) b.onclick = () => (history.length > 1 ? history.back() : (location.hash = tab));
-  top_.querySelector(".cur").onclick = () => { CUR = other; LS.set("cur", CUR); go(true); };
+  const b = top_.querySelector(".back"); if (b) b.onclick = () => (history.length > 1 ? history.back() : (location.hash = TABS.some(([k]) => k === tab) ? tab : "stock"));
+  top_.querySelector("button.cur").onclick = () => { CUR = other; LS.set("cur", CUR); go(true); };
   top_.querySelectorAll("[data-f]").forEach((x) => (x.onclick = () => { FIRM = +x.dataset.f; LS.set("firm", FIRM); MONEY = null; AN.pick = null; if (name === "product") location.hash = "stock"; else go(); })); // у другой фирмы свои товары
   tabs.innerHTML = TABS.map(([k, n]) => `<a href="#${k}" ${k === tab ? 'aria-current="page"' : ""}>${icon(k)}${n}</a>`).join("");
   top_.hidden = tabs.hidden = false;
@@ -406,7 +484,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) retur
 const brand = (b) => { if (!b) return; BRAND = b; if (b.own) root.style.setProperty("--crm", color(b.color)); };
 // Сначала показываем то, что уже есть в телефоне, потом тихо проверяем новое.
 async function sync() {
-  try { if (await CLOUD.refresh()) { forget(); brand(CLOUD.brand()); if (!view.contains(document.activeElement) || document.activeElement.tagName !== "INPUT") go(true); } }
+  try { if (await CLOUD.refresh()) { forget(); brand(CLOUD.brand()); if (location.hash === "#send" && SENT) { ME = await api("me"); return SENT(); } if (!view.contains(document.activeElement) || document.activeElement.tagName !== "INPUT") go(true); } }
   catch (e) { if (e.auth) { forget(); login(e.message); } else if (e.dead) view.insertAdjacentHTML("afterbegin", `<div class="note">${esc(e.message)}</div>`); }
 }
 if (CLOUD) {

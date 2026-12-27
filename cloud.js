@@ -12,11 +12,11 @@ window.CLOUD = (() => {
   const db = new Promise((ok, no) => { const r = indexedDB.open("agro-view", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
   const kv = async (mode, f) => { const d = await db; return new Promise((ok, no) => { const t = d.transaction("kv", mode), r = f(t.objectStore("kv")); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); }); };
   const get = (k) => kv("readonly", (s) => s.get(k)), put = (k, v) => kv("readwrite", (s) => s.put(v, k));
-  const forget = async () => { B = KEY = null; await kv("readwrite", (s) => s.clear()); await caches.delete("files").catch(() => {}); };
+  const forget = async () => { B = KEY = SEND = null; await kv("readwrite", (s) => s.clear()); await caches.delete("files").catch(() => {}); };
 
   // ---------- ссылка ----------
-  let LINK = null, B = null, KEY = null, NAME = "";
-  const parse = (s) => { const m = /#k=([\w-]+)/.exec(s || ""); if (!m) return null; try { const [repo, token] = dec.decode(b64(m[1])).split("|"); return repo && token ? { raw: m[1], repo, token } : null; } catch { return null; } };
+  let LINK = null, B = null, KEY = null, SEND = null, NAME = ""; // SEND — свой ключ отправки у каждого человека
+  const parse = (s) => { const m = /#k=([\w-]+)/.exec(s || ""); if (!m) return null; try { const [repo, token, inbox, send] = dec.decode(b64(m[1])).split("|"); return repo && token ? { raw: m[1], repo, token, inbox, send } : null; } catch { return null; } };
   async function useLink(l) {
     const old = localStorage.getItem("link");
     if (old && old !== l.raw) { const o = parse("#k=" + old); if (!o || o.repo !== l.repo) await forget(); }
@@ -25,7 +25,7 @@ window.CLOUD = (() => {
   const ready = (async () => {
     const l = parse(location.hash) || parse("#k=" + localStorage.getItem("link"));
     if (l) await useLink(l);
-    KEY = (await get("key")) || null; NAME = (await get("name")) || "";
+    KEY = (await get("key")) || null; SEND = (await get("send")) || null; NAME = (await get("name")) || "";
     const d = KEY && (await get("data"));
     if (d) try { B = await unpack(d); } catch { await forget(); }
   })();
@@ -59,6 +59,7 @@ window.CLOUD = (() => {
       let raw; try { raw = await open(kek, "key", b64(u.key)); } catch { break; }
       const key = await S.importKey("raw", raw, "AES-GCM", false, ["decrypt"]), data = await fetchRaw("data");
       B = await unpack(data, key); KEY = key; NAME = name;
+      SEND = await S.importKey("raw", await S.sign("HMAC", mk, enc.encode("agro-send")), "AES-GCM", false, ["encrypt"]); await put("send", SEND);
       await put("key", key); await put("name", name); await put("data", data);
       fill();
       navigator.storage?.persist?.().catch(() => {});
@@ -113,6 +114,32 @@ window.CLOUD = (() => {
     if (filling) return; filling = true;
     try { for (const p of Object.keys(B?.files || {}).sort().reverse()) await part(p); } catch {} finally { filling = false; }
   }
+  // ---------- отправка ----------
+  // Письмо кладём в отдельный закрытый репозиторий своей веткой: она появляется последним шагом, поэтому половину файла CRM не увидит (см. cloud/inbox.go).
+  async function post(path, body) {
+    let r;
+    try { r = await fetch(`https://api.github.com/repos/${LINK.inbox}/git/${path}`, { method: "POST", headers: { Authorization: "Bearer " + LINK.send, Accept: "application/vnd.github+json", "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+    catch { throw new Error("Связь оборвалась, файл не отправлен. Попробуйте ещё раз."); }
+    if (!r.ok) throw new Error(r.status === 401 || r.status === 404 ? "Отправка по этой ссылке больше не действует. Попросите новую." : r.status === 403 || r.status === 429 ? "Слишком много отправок подряд. Попробуйте через несколько минут." : "Не получилось отправить. Попробуйте ещё раз.");
+    return (await r.json()).sha;
+  }
+  const to64 = (b) => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result.slice(f.result.indexOf(",") + 1)); f.onerror = () => no(new Error("Файл не читается")); f.readAsDataURL(new Blob([b])); });
+  async function seal(name, b) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    return to64(new Blob([iv, await S.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(name) }, SEND, b)]));
+  }
+  const canSend = () => !!(LINK?.inbox && LINK.send);
+  async function send(uid, meta, file, step) {
+    await ready;
+    if (!SEND) throw authErr("Войдите ещё раз, чтобы отправлять файлы.");
+    const size = 1 << 20, n = file ? Math.ceil(file.size / size) : 0, tree = [];
+    const put1 = async (path, b) => tree.push({ path, mode: "100644", type: "blob", sha: await post("blobs", { content: await seal(uid + "|" + path, b), encoding: "base64" }) });
+    for (let i = 0; i < n; i++) { step(i / n); await put1(String(i), await file.slice(i * size, (i + 1) * size).arrayBuffer()); }
+    await put1("m", enc.encode(JSON.stringify({ ...meta, parts: n })));
+    await post("refs", { ref: "refs/heads/in-" + uid, sha: await post("commits", { message: "in", tree: await post("trees", { tree }), parents: [] }) });
+    await put("sent", [{ uid, at: meta.at, kind: meta.kind, title: meta.name || meta.handle }, ...((await get("sent")) || [])].slice(0, 50));
+  }
+
   // ---------- фото ----------
   const urls = new Map(); // адрес → blob:
   const imgURL = async (u) => { if (!urls.has(u)) { const p = ready.then(() => part(u.replace(/^\/api\//, ""))).then((b) => URL.createObjectURL(new Blob([b]))); urls.set(u, p); p.catch(() => urls.delete(u)); } return urls.get(u); };
@@ -122,7 +149,8 @@ window.CLOUD = (() => {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
   return {
-    api, login, refresh, forget, ready,
+    api, login, refresh, forget, ready, canSend, send,
+    sent: async () => (await get("sent")) || [],
     brand: () => B?.brand, hasLink: () => !!LINK, at: () => B?.at,
     setLink: async (s) => { const l = parse(s); if (!l) throw new Error("Это не похоже на ссылку для просмотра. Скопируйте её целиком."); await useLink(l); },
     home: () => { location.hash = "k=" + LINK.raw; },
