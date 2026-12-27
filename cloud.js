@@ -78,7 +78,7 @@ window.CLOUD = (() => {
     if (B && B.at === n.at) return false;
     B = n; await put("data", data);
     const live = new Set(Object.values(n.files).map((f) => f.n)), c = await caches.open("files"); // удалённое в офисе убираем и из телефона
-    for (const k of await c.keys()) if (!live.has(new URL(k.url).searchParams.get("n"))) await c.delete(k);
+    for (const k of await c.keys()) if (!live.has(new URL(k.url).searchParams.get("n").replace(/-\d+$/, ""))) await c.delete(k);
     return true;
   }
 
@@ -110,14 +110,19 @@ window.CLOUD = (() => {
     await ready;
     const p = url.replace(/^\/api\//, ""), f = B?.files[p] || B?.files[p.split("?")[0]];
     if (!f) throw new Error("Этого файла ещё нет в копии. Попробуйте чуть позже.");
-    if (f.big) throw new Error("Файл больше 30 МБ. Его можно открыть только на компьютере.");
-    const c = await caches.open("files"), k = "./file?n=" + encodeURIComponent(f.n), hit = await c.match(k);
-    let b = hit && new Uint8Array(await hit.arrayBuffer());
-    if (!b) {
-      try { b = await fetchRaw(f.n, { cache: "no-store" }); } catch (e) { throw e.missing ? new Error("Файл ещё загружается с компьютера. Попробуйте через несколько минут.") : e; }
-      c.put(k, new Response(b)).catch(() => {});
-    }
-    try { return await open(KEY, f.n, b); } catch { await c.delete(k); throw new Error("Файл пришёл повреждённым. Закройте и откройте его ещё раз."); }
+    if (f.big) throw new Error("Файл больше 50 МБ. Его можно открыть только на компьютере.");
+    const store = await caches.open("files"), out = []; let next = 0;
+    const one = async (i) => {
+      const n = f.n + "-" + i, k = "./file?n=" + encodeURIComponent(n), hit = await store.match(k);
+      let b = hit && new Uint8Array(await hit.arrayBuffer());
+      if (!b) {
+        try { b = await fetchRaw(n, { cache: "no-store" }); } catch (e) { throw e.missing ? new Error("Файл ещё загружается с компьютера. Попробуйте через несколько минут.") : e; }
+        await store.put(k, new Response(b)).catch(() => {});
+      }
+      try { out[i] = await open(KEY, n, b); } catch { await store.delete(k); throw new Error("Файл пришёл повреждённым. Закройте и откройте его ещё раз."); }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, f.p) }, async () => { while (next < f.p) await one(next++); }));
+    return new Uint8Array(await new Blob(out).arrayBuffer());
   }
   const urls = new Map(); // фото на экране: адрес → blob:
   const imgURL = async (u) => { if (!urls.has(u)) { const p = bytes(u).then((b) => URL.createObjectURL(new Blob([b]))); urls.set(u, p); p.catch(() => urls.delete(u)); } return urls.get(u); };
